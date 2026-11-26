@@ -276,19 +276,51 @@ nftables 模式同形，只是最后一步换成 `knftables.Transaction` 提交�
 
 **未实测** `[待运行验证]`。三级链实际结构、概率/`numgen` 分发实际分布、restore/事务原子性、Sync 限频实际间隔、`numgen random mod N` 的真实均匀度均为代码推断，未在真实节点 `iptables-save`/`ipvsadm`/`nft list ruleset` 验证。
 
-### 7.3 已知缺口
+### 7.3 ipvs 的 VS/RS 与调度器选择（补缺口）
+
+- **调度器算法**：`defaultScheduler = "rr"`（round robin，`pkg/proxy/ipvs/proxier.go:92`）；未配置时用 rr（`:330~333`，日志「IPVS scheduler not specified, use rr by default」）。配置的算法存进 `proxier.ipvsScheduler`（`:366`）。
+- **每个 VS（虚拟服务器）创建时带调度器**：`Scheduler: proxier.ipvsScheduler`（`:833`、`:891`）。
+- **`mh`（maglev hashing）特例**（`:841`、`:898`）：当 `ipvsScheduler == "mh"` 时，给 service 额外置 `serv.Flags |= utilipvs.FlagSourceHash`——maglev 需要按**源地址哈希**分发，所以要打这个 flag；其它调度器（rr/lc/sh 等）不打。
+- **粘性会话**：`serv.Timeout = StickyMaxAgeSeconds()`（`:838`）——配了 sessionAffinity 时设粘性超时。
+- VS/RS 增删：`syncService` 绑 ClusterIP 到 dummy 接口（`bindAddr=true`），`activeIPVSServices` 记录本轮活跃的 VS，用于下轮清理已删 Service 的 VS/RS。
+
+### 7.4 双栈 `metaProxier` 的分发（补缺口）
+
+`metaProxier` 在 `pkg/proxy/metaproxier/meta_proxier.go`（**订正**：不是 `metaproxy/`），实现 `proxy.Provider`，持有两个真实 proxier：
+
+```text
+type metaProxier { ipv4Proxier, ipv6Proxier proxy.Provider }
+NewMetaProxier(ipv4, ipv6) → &metaProxier{ipv4, ipv6}
+```
+
+**分发规则（每个 `On*` 回调都同时转发给两个 family）：**
+```text
+Sync()          → ipv4Proxier.Sync();  ipv6Proxier.Sync()
+SyncLoop()      → go ipv6Proxier.SyncLoop()   // 注释：Use go-routine here!
+                  ipv4Proxier.SyncLoop()       // never returns
+OnServiceAdd/Update/Delete → ipv4.On*(); ipv6.On*()
+```
+
+- **SyncLoop 的不对称**：IPv6 的 SyncLoop 跑在**单独 goroutine**，IPv4 的跑在**当前 goroutine 且永不返回**——因为上层调用方要阻塞在 metaProxier 的 SyncLoop 上，IPv4 占住主 goroutine、IPv6 并行。
+- **双栈的分工不在 metaProxier**：它只是「一对多」扇出，真正按 family 过滤在各自 proxier 内部（如 nftables `OnServiceCIDRsChanged` 按 `ipFamily` 过滤 CIDR，见 [conntrack与ServiceCIDR](conntrack与ServiceCIDR.md) §3.2）。
+
+### 7.5 conntrack 清理
+
+已在 [conntrack与ServiceCIDR](conntrack与ServiceCIDR.md) 单独成篇讲透（`CleanStaleEntries` 只清 UDP、flowKey 9 元组去重、四类 frontend、NodePort 护栏），本篇不重复。
+
+### 7.6 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| iptables `syncProxyRules` 全文 | 未逐行读 | 各 Service 类型（ClusterIP/ExternalIP/NodePort/LB）分支未逐行展开 |
+| iptables `syncProxyRules` 全文 | 部分 | 各 Service 类型分支未逐行展开（但概率/负载均衡规则已讲，见 §3.3） |
 | sessionAffinity | **已补**（§7.4） | recent 模块「先 rcheck 后 set」两段；StickyMaxAgeSeconds + --reap；排在概率规则之前 |
-| conntrack 清理 | 未深挖 | `conntrack/` 连接跟踪清理未展开 |
+| conntrack 清理 | **已链接**（[conntrack与ServiceCIDR](conntrack与ServiceCIDR.md)） | 专篇讲透，本篇不重复 |
 | healthcheck nodePort | **已补**（§7.5） | SyncServices/SyncEndpoints/ServeHTTP；200 判据 = 本地 endpoints≠0 且 kube-proxy 健康 |
-| ipvs 规则生成 | 未深挖 | VS/RS 增删与调度器选择未展开 |
+| ipvs 规则生成 | **已补**（§7.3） | defaultScheduler=rr；mh 需置 FlagSourceHash；粘性设 StickyMaxAgeSeconds 超时 |
 | nftables 部分同步细节 | 未逐行读 | `runTransaction`/`flushRules` 等提交辅助函数、`nftablesBaseChains`/`nftablesJumpChains`/`servicesChain` 常量成员 `[源码未确认]` |
-| 双栈 `metaProxier` | 未深挖 | 仅定位 `metaProxier`，双栈分发细节未展开 |
+| 双栈 `metaProxier` | **已补+订正**（§7.4） | 路径在 metaproxier/ 非 metaproxy/；SyncLoop IPv6 走 goroutine、IPv4 占主 goroutine 永不返回 |
 
-### 7.4 sessionAffinity 粘性规则（iptables recent 模块，补缺口）
+### 7.7 sessionAffinity 粘性规则（iptables recent 模块，补缺口）
 
 ClientIP 会话亲和靠 iptables `recent` 模块的「先查后记」两段实现（`pkg/proxy/iptables/proxier.go`）：
 
@@ -309,7 +341,7 @@ ClientIP 会话亲和靠 iptables `recent` 模块的「先查后记」两段实�
 
 **为什么分两段**：① 是「读」（决定去哪），② 是「写」（记住去过哪）。列表名用 endpoint 链名，天然按后端分桶。
 
-### 7.5 healthcheck nodePort（`pkg/proxy/healthcheck/`，补缺口）
+### 7.8 healthcheck nodePort（`pkg/proxy/healthcheck/`，补缺口）
 
 为带 `healthCheckNodePort` 的 Service（ExternalTrafficPolicy=Local）提供节点级健康检查 HTTP 端点：
 
@@ -324,7 +356,7 @@ ClientIP 会话亲和靠 iptables `recent` 模块的「先查后记」两段实�
   响应头 `X-Load-Balancing-Endpoint-Weight: <count>` + JSON body `{namespace,name,localEndpoints,serviceProxyHealthy}`。
 - **意义**：LB（如云 SLB）轮询此端点决定是否把流量导到本节点——本节点没有该 Service 的本地 endpoint 时返回 503，LB 就摘掉该节点，避免流量进到没后端的节点被丢弃。
 
-### 7.6 修改联动
+### 7.9 修改联动
 
 - 改链结构 → `proxier.syncProxyRules` / `proxier.writeServiceToEndpointRules`，同步本文 §3。
 - 改负载均衡 → iptables `computeProbability`/`proxier.probability`，或 nftables `proxier.writeServiceToEndpointDNATs`/`proxier.writeServiceToEndpointJumps`，同步 §3.3 / §5.3。
