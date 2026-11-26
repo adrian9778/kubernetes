@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 DaemonSet 控制器讲透：**节点-Pod 一一对应**、节点准入判定、节点亲和性注入、surge 滚动更新。
 >
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/daemon/`。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `dsc.syncDaemonSet+0`。
 >
@@ -60,9 +60,9 @@ DaemonSet 保证**每个（符合条件的）节点上恰好跑一个 Pod 副本
 
 ### 2.1 构造与运行（daemon_controller.go）
 
-`NewDaemonSetsController+0`（:158）注册四类 informer handler（Node 事件进 `nodeUpdateQueue`，DS/Pod/ControllerRevision 进主 queue），赋值 `syncHandler=syncDaemonSet`。`dsc.Run+0`（:359）起 worker。
+`NewDaemonSetsController+0`注册四类 informer handler（Node 事件进 `nodeUpdateQueue`，DS/Pod/ControllerRevision 进主 queue），赋值 `syncHandler=syncDaemonSet`。`dsc.Run+0`起 worker。
 
-### 2.2 worker 循环（`dsc.processNextWorkItem+0`，:401）
+### 2.2 worker 循环（`dsc.processNextWorkItem+0`）
 
 ```text
 processNextWorkItem
@@ -74,14 +74,14 @@ processNextWorkItem
 
 ## 3. 开发视角：调谐核心（`syncDaemonSet`）
 
-### 3.1 `syncDaemonSet`（daemon_controller.go `dsc.syncDaemonSet+0`，:1281）
+### 3.1 `syncDaemonSet`（daemon_controller.go `dsc.syncDaemonSet+0`）
 
 ```text
 syncDaemonSet(ctx, key)                              dsc.syncDaemonSet+0
 ├── 取 DaemonSet；取节点列表
 ├── getNodesToDaemonPods(ctx, ds, ...)               dsc.getNodesToDaemonPods+0 (:796)
 │     ↑ 建节点→Pod 映射（含已删除 terminal Pod 可选）
-├── constructHistory(...)                            dsc.constructHistory+0 (update.go:299)
+├── constructHistory(...)                            dsc.constructHistory+0 (update.go)
 │     ↑ 构造/取 ControllerRevision 历史
 ├── updateDaemonSet(ctx, ds, nodeList, hash, key, old)  dsc.updateDaemonSet+0 (:973)
 │     ↑ 滚动更新（若 RollingUpdate）
@@ -89,7 +89,7 @@ syncDaemonSet(ctx, key)                              dsc.syncDaemonSet+0
       ↑ 逐节点比对，算增删
 ```
 
-### 3.2 `manage`——逐节点比对（`dsc.manage+0`，:1003）
+### 3.2 `manage`——逐节点比对（`dsc.manage+0`）
 
 ```text
 manage(ctx, ds, nodeList, hash)
@@ -97,15 +97,40 @@ manage(ctx, ds, nodeList, hash)
 │     └── podsShouldBeOnNode(node, ds)               dsc.podsShouldBeOnNode+0 (:849)
 │          ↑ 该节点是否应有 Daemon Pod
 ├── 算 podsToDelete（不该在的节点上的 Pod）+ nodesNeedingDaemonPods（缺 Pod 的节点）
-└── syncNodes(ctx, ds, podsToDelete, nodesNeedingDaemonPods, hash)   dsc.syncNodes+0 (:1040)
+└── syncNodes(ctx, ds, podsToDelete, nodesNeedingDaemonPods, hash)   dsc.syncNodes+0
       ↑ 实际创建/删除 Pod
 ```
+
+### 3.3 `syncNodes`——创建/删除的并发与限流（补 §7.3 缺口）
+
+```text
+syncNodes(ctx, ds, podsToDelete, nodesNeedingDaemonPods, hash)    dsc.syncNodes+0
+├── createDiff = len(nodesNeedingDaemonPods); deleteDiff = len(podsToDelete)
+├── 两者都 cap 到 burstReplicas（单轮最多建/删 burstReplicas 个，超出留下轮）
+├── dsc.expectations.SetExpectations(dsKey, createDiff, deleteDiff)
+│     ↑ 先设 expectations 再动手，避免 informer 未追上时重复建/删（同 RS 范式）
+├── template = CreatePodTemplate(ds.Spec.Template, generation, hash)
+├── [创建] slow-start 批量：batchSize = min(createDiff, SlowStartInitialBatchSize)
+│     └── for 每批：
+│          ├── 每个节点一个 goroutine 并发建
+│          ├── podTemplate.Spec.Affinity = ReplaceDaemonSetPodNodeNameNodeAffinity(...)
+│          │     ↑ 创建前注入 hostname Required 亲和（注释：假定无冲突亲和）
+│          └── podControl.CreatePods(...); NamespaceTerminatingCause 单独处理
+│          batchSize 每成功一批翻倍（1→2→4…）
+└── [删除] 对 podsToDelete 并发 podControl.DeletePod
+```
+
+**两点与 ReplicaSet 同源的设计：**
+1. **expectations 先行**——`SetExpectations` 在任何 create/delete 之前调用，抑制「已下发但 informer 没看到」导致的重复操作。
+2. **slow-start 批量创建**——批量从 `SlowStartInitialBatchSize` 起、每成功一批翻倍。注释给出的理由：低配额项目尝试建大量 Pod 时，第一个失败后就不再 spam apiserver（连带避免事件风暴）。
+
+**DaemonSet 特有**：创建时把目标节点名写进 Pod 的节点亲和（不是直接绑 nodeName），由默认调度器绑定——见 §4.3。
 
 ---
 
 ## 4. 开发视角：节点准入判定
 
-### 4.1 `podsShouldBeOnNode`（daemon_controller.go `dsc.podsShouldBeOnNode+0`，:849）
+### 4.1 `podsShouldBeOnNode`（daemon_controller.go `dsc.podsShouldBeOnNode+0`）
 
 ```text
 podsShouldBeOnNode(node, ds)
@@ -114,7 +139,7 @@ podsShouldBeOnNode(node, ds)
      shouldRun, shouldContinueRunning = ...
 ```
 
-### 4.2 `nodeShouldRunDaemonPod`——三层准入（daemon_controller.go `nodeShouldRunDaemonPod+0`，:1413）
+### 4.2 `nodeShouldRunDaemonPod`——三层准入（daemon_controller.go `nodeShouldRunDaemonPod+0`）
 
 ```text
 nodeShouldRunDaemonPod(node, ds, tolerations, requiredNodeAffinity)
@@ -127,14 +152,14 @@ nodeShouldRunDaemonPod(node, ds, tolerations, requiredNodeAffinity)
 
 ### 4.3 节点亲和性注入（`ReplaceDaemonSetPodNodeNameNodeAffinity`）
 
-`ReplaceDaemonSetPodNodeNameNodeAffinity+0`（daemonset_util.go :176）：创建 Daemon Pod 时把 `kubernetes.io/hostname=<node>` 写成 `RequiredDuringScheduling` 亲和性（替换已有 nodeName 亲和性）。
+`ReplaceDaemonSetPodNodeNameNodeAffinity+0`：创建 Daemon Pod 时把 `kubernetes.io/hostname=<node>` 写成 `RequiredDuringScheduling` 亲和性（替换已有 nodeName 亲和性）。
 **意义：** Pod 由**默认调度器**绑定到目标节点（非 DaemonSet 直接绑），保留调度器的一致行为。
 
 ---
 
 ## 5. 开发视角：surge 滚动更新（`rollingUpdate`）
 
-### 5.1 `rollingUpdate`（update.go `dsc.rollingUpdate+0`，:46）
+### 5.1 `rollingUpdate`（update.go `dsc.rollingUpdate+0`）
 
 ```text
 rollingUpdate(ctx, ds, nodeList, hash)              dsc.rollingUpdate+0
@@ -150,8 +175,26 @@ rollingUpdate(ctx, ds, nodeList, hash)              dsc.rollingUpdate+0
 ### 5.2 历史管理
 
 - `constructHistory+0`（update.go :299）：构造/取 ControllerRevision。
-- `snapshot+0`（update.go :528）：给当前模板拍 revision 快照。
+- `dsc.snapshot+0`：给当前模板拍 revision 快照。
 - 每个 revision 对应一个 ControllerRevision，用于回滚。
+- `dsc.cleanupHistory+0`（**订正缺口表原写的 357，实为 356**）：按 `revisionHistoryLimit` 清理多余旧 revision（`RevisionHistoryLimit` 可为 0=不留、`MaxInt32`=全留）。
+
+### 5.3 `updatedDesiredNodeCounts`——surge/unavailable 按节点数换算（补 §7.3 缺口）
+
+```text
+updatedDesiredNodeCounts(ctx, ds, nodeList, nodeToDaemonPods)     dsc.updatedDesiredNodeCounts+0
+├── tolerations = daemonPodTolerations(ds); requiredNodeAffinity = NewRequiredNodeAffinity(...)
+├── for each node:
+│     └── wantToRun, _ = nodeShouldRunDaemonPod(node, ds, tolerations, requiredNodeAffinity)
+│           wantToRun == false → skip（不计入 desired）
+│     desiredNumberScheduled++
+├── maxUnavailable = util.UnavailableCount(ds, desiredNumberScheduled)   ← 按「节点数」不是副本数
+├── maxSurge = util.SurgeCount(ds, desiredNumberScheduled)
+└── 双 0 兜底：desiredNumberScheduled>0 且 maxUnavailable==0 且 maxSurge==0
+      → maxUnavailable = 1（注释：防 apiserver 对两者都返回 0 的不可能配置）
+```
+
+**与 Deployment 的关键同构**：这个「双 0 兜底 unavailable=1」与 Deployment 的 `ResolveFenceposts`（见 [deployment滚动更新](deployment滚动更新.md) §4.1）动机一致——两者都防止 surge/unavailable 同时解析为 0 导致滚动卡死。区别只在分母：DaemonSet 用**符合准入的节点数**，Deployment 用 `spec.replicas`。
 
 ---
 
@@ -159,12 +202,12 @@ rollingUpdate(ctx, ds, nodeList, hash)              dsc.rollingUpdate+0
 
 ```text
 新节点加入（满足准入）
-└── Node informer → nodeUpdateQueue → syncDaemonSet (daemon_controller.go:1281)
+└── Node informer → nodeUpdateQueue → syncDaemonSet (daemon_controller.go)
      ├── getNodesToDaemonPods (:796)  节点→Pod 映射
      └── manage (:1003)
           ├── podsShouldBeOnNode (:849) → nodeShouldRunDaemonPod (:1413) 判应跑
           └── syncNodes (:1040)
-               └── ReplaceDaemonSetPodNodeNameNodeAffinity (daemonset_util.go:176) 注入 hostname 亲和
+               └── ReplaceDaemonSetPodNodeNameNodeAffinity (daemonset_util.go) 注入 hostname 亲和
                     └── 创建 Daemon Pod → 默认调度器绑定到该节点
 ```
 
@@ -174,11 +217,12 @@ rollingUpdate(ctx, ds, nodeList, hash)              dsc.rollingUpdate+0
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上复核（上一基准 `782c049`，2026-11-19）：
-- `NewDaemonSetsController+0`（daemon_controller.go:158）、`dsc.Run+0`（:359）、`dsc.processNextWorkItem+0`（:401）
-- `dsc.getNodesToDaemonPods+0`（:796）、`dsc.podsShouldBeOnNode+0`（:849）、`nodeShouldRunDaemonPod+0`（:1413）、`dsc.updateDaemonSet+0`（:973）、`dsc.manage+0`（:1003）、`dsc.syncNodes+0`（:1040）、`dsc.syncDaemonSet+0`（:1281）
-- `ReplaceDaemonSetPodNodeNameNodeAffinity+0`（daemonset_util.go:176）
-- `dsc.rollingUpdate+0`（update.go:46）、`dsc.updatedDesiredNodeCounts+0`（:590）、`dsc.constructHistory+0`（:299）、`dsc.snapshot+0`（:528）
+本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核：
+- `NewDaemonSetsController+0`、`dsc.Run+0`、`dsc.processNextWorkItem+0`
+- `daemon_controller.go`：`dsc.getNodesToDaemonPods+0`、`dsc.podsShouldBeOnNode+0`、`nodeShouldRunDaemonPod+0`（包级）、`dsc.updateDaemonSet+0`、`dsc.manage+0`、`dsc.syncNodes+0`、`dsc.syncDaemonSet+0`
+- `util/daemonset_util.go`：`ReplaceDaemonSetPodNodeNameNodeAffinity+0`
+- `update.go`：`dsc.rollingUpdate+0`、`dsc.updatedDesiredNodeCounts+0`、`dsc.constructHistory+0`、`dsc.snapshot+0`、`dsc.cleanupHistory+0`
+- `util.UnavailableCount` / `util.SurgeCount`（surge 按节点数换算）
 
 ### 7.2 生产实测
 
@@ -188,10 +232,10 @@ rollingUpdate(ctx, ds, nodeList, hash)              dsc.rollingUpdate+0
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| syncNodes 全文 | 未逐行读 | :1040 起的创建/删除并发与限流细节未展开 |
-| updatedDesiredNodeCounts | 未深挖 | maxSurge/maxUnavailable 按节点数换算细节未读 |
+| syncNodes 全文 | **已补**（§3.3） | burstReplicas 上限 + expectations 先行 + slow-start 批量创建 + 节点亲和注入 |
+| updatedDesiredNodeCounts | **已补**（§5.3） | 按符合准入节点数算 + UnavailableCount/SurgeCount + 双 0 兜底 unavailable=1 |
 | OnDelete 更新 | 未深挖 | 手动删除触发的更新路径未展开 |
-| 历史清理 | 未深挖 | `cleanupHistory`（update.go:356）的 revisionHistoryLimit 清理未读 |
+| 历史清理 | 部分补（§5.2） | cleanupHistory 定位（缺口表原写 357 有误，实为 356）+ revisionHistoryLimit 语义；逐行清理顺序未展开 |
 
 ### 7.4 修改联动
 
@@ -208,7 +252,7 @@ rollingUpdate(ctx, ds, nodeList, hash)              dsc.rollingUpdate+0
 | `pkg/controller/daemon/**`（含 `daemon_controller.go`、`update.go`、`util/daemonset_util.go`） | 漂移区间内 **0 个 `.go` 变更**，全部符号定义行与上一基准一致 |
 | `DaemonSetsController` / `syncDaemonSet` / `manage` / `podsShouldBeOnNode` / `getNodesToDaemonPods` / `updateDaemonSet` / `syncNodes` / `nodeShouldRunDaemonPod` | codegraph 抽查定义行不变（如 `syncDaemonSet` 仍 1281、`manage` 仍 1003、`podsShouldBeOnNode` 仍 849） |
 | `rollingUpdate` / `updatedDesiredNodeCounts` / `constructHistory` / `snapshot` / `cleanupHistory`（update.go） | surge/maxUnavailable 语义与定义行均未变 |
-| `ReplaceDaemonSetPodNodeNameNodeAffinity`（daemonset_util.go） | 定义行不变（仍 176） |
+| `ReplaceDaemonSetPodNodeNameNodeAffinity`（daemonset_util.go） | 定义行不变 |
 | `Const:StaleControllerConsistencyDaemonSet`（`pkg/features/kube_features.go`） | **上一基准已存在**（原 1116 行，现 1157 行，仅因其他 gate 新增而整体下移）。版本化规格未变：1.36 起 Beta + 默认 `true`，且依赖 `clientfeatures.AtomicFIFO`。区间内新增的 gate（`CgroupNamespacesSupport`、`ContainerScopedProbes`、`KubeServingCertificatesSigner` 等）均与 DaemonSet 无关 |
 
 > 说明：`syncDaemonSet` 体内的 `dsc.consistencyStore.EnsureReady(...)`（读己之写前置校验，失败经 `metrics.DaemonsetRequeueSkips` 计数后 requeue）即上述 gate 的落地路径，本次基准下该逻辑已在上一基准存在，非新增能力，故不另立小节。
