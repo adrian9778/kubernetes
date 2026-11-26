@@ -4,8 +4,8 @@
 
 > **层级**：跨篇机制纵深专题——把 kubelet **设备管理器（devicemanager）** 与**设备插件 gRPC 协议**讲透：三条 gRPC 通道（Register/ListAndWatch/Allocate）、设备分配进入 CRI config 的链路、与 CNI 的职责边界。
 >
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
-> **基准漂移核对**：`782c049`→本基准区间内 `pkg/kubelet/cm/deviceplugin`、`pkg/kubelet/devicemanager` **零改动**（`git diff --stat` 空输出），本文锚点与语义原样有效。
+> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核。
+> **路径更名**：设备管理器包已从 `pkg/kubelet/devicemanager` 迁到 **`pkg/kubelet/cm/devicemanager`**（`pkg/kubelet/cm/deviceplugin` 已不存在，插件协议在 `pkg/kubelet/cm/devicemanager/plugin/v1beta1/`）。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `m.Allocate+0`。
 >
@@ -62,9 +62,9 @@
 
 ### 2.1 `ManagerImpl`（devicemanager/manager.go）
 
-`NewManagerImpl+0`（:147）→ `newManagerImpl+0`（:155，内部）。`Manager` 接口（types.go:38）定义 `Allocate`/`AllocatePod`/`GetDeviceRunContainerOptions`/`GetCapacity`/`UpdateAllocatedDevices`。
+`NewManagerImpl+0` → `newManagerImpl+0`（内部）。`Manager` 接口（`types.go` · `type Manager`）定义 `Allocate`/`AllocatePod`/`GetDeviceRunContainerOptions`/`GetCapacity`/`UpdateAllocatedDevices`。
 
-### 2.2 `Start`（manager.go `m.Start+0`，:399）
+### 2.2 `Start`（manager.go `m.Start+0`）
 
 启动 gRPC server 监听 `/var/lib/kubelet/device-plugins/kubelet.sock`（供插件 Register），并恢复已分配设备（checkpoint）。
 
@@ -74,37 +74,37 @@
 
 ### 3.1 通道 1：Register（插件 → kubelet）
 
-**插件侧**起 gRPC server：`NewServer+0`（plugin/v1beta1/server.go :67）→ `s.Start+0`（:86），注册 `api.RegisterRegistrationServer`。
-**kubelet 侧**实现 Register handler：`s.Register+0`（server.go :159）——校验 socket 路径、version，建立 endpoint 并启动 ListAndWatch。
+**插件侧**起 gRPC server：`NewServer+0` → `s.Start+0`，注册 `api.RegisterRegistrationServer`。
+**kubelet 侧**实现 Register handler：`s.Register+0`——校验 socket 路径、version，建立 endpoint 并启动 ListAndWatch。
 
 **语义：** 插件**主动找 kubelet**（插件是 client）。注册后方向反转。
 
 ### 3.2 通道 2：ListAndWatch（kubelet → 插件，流式长连接）
 
-- kubelet 调插件的 `ListAndWatch`（client.go :86），**服务端流式**——插件持续推送 `ListAndWatchResponse{Devices[]}`（设备 ID + 健康状态）。
-- kubelet 阻塞 `Recv()` 接收，每次 response 经 `PluginListAndWatchReceiver+0`（manager.go :322）→ `genericDeviceUpdateCallback`（:326）更新节点容量与设备健康。
-- **`context.TODO()`（:86，FIXME 注释）：** 故意不传可取消 context，使 ListAndWatch 不随单次操作取消。
+- kubelet 调插件的 `ListAndWatch`（`plugin/v1beta1/client.go` · ListAndWatch 调用点），**服务端流式**——插件持续推送 `ListAndWatchResponse{Devices[]}`（设备 ID + 健康状态）。
+- kubelet 阻塞 `Recv()` 接收，每次 response 经 `m.PluginListAndWatchReceiver+0` → `m.genericDeviceUpdateCallback+0`更新节点容量与设备健康。
+- **`context.TODO()`（`client.go` ListAndWatch 调用点，FIXME 注释）：** 故意不传可取消 context，使 ListAndWatch 不随单次操作取消。
 
 ### 3.3 通道 3：Allocate（kubelet → 插件，按需）
 
-Pod 调谐到节点、admit 阶段，kubelet 调 `m.Allocate+0`（manager.go :425）→ 经 endpoint `e.allocate+0`（endpoint.go :109）调插件的 Allocate gRPC，拿到设备分配结果。`preStartContainer+0`（:121）在容器启动前做插件侧准备。
+Pod 调谐到节点、admit 阶段，kubelet 调 `m.Allocate+0` → 经 endpoint `e.allocate+0`调插件的 Allocate gRPC，拿到设备分配结果。`e.preStartContainer+0`在容器启动前做插件侧准备。
 
 ---
 
 ## 4. 开发视角：Allocate → CRI 链路
 
-### 4.1 `Allocate`（manager.go `m.Allocate+0`，:425）
+### 4.1 `Allocate`（manager.go `m.Allocate+0`）
 
 ```text
 Allocate(ctx, pod, container, operation)            m.Allocate+0
 ├── 按容器的扩展资源请求（extended resources）选设备
-├── 调插件 endpoint.allocate(devs)                   e.allocate+0 (endpoint.go:109)
+├── 调插件 endpoint.allocate(devs)                   e.allocate+0
 │     ↑ 插件返回 AllocateResponse（设备 ID、挂载、env、annotations）
 ├── 记录 podDevices（分配状态）
 └── 写 checkpoint（持久化，kubelet 重启恢复）
 ```
 
-### 4.2 `GetDeviceRunContainerOptions`（manager.go `m.GetDeviceRunContainerOptions+0`，:1085）
+### 4.2 `GetDeviceRunContainerOptions`（manager.go `m.GetDeviceRunContainerOptions+0`）
 
 创建容器前，把已分配设备转成 CRI 可用的运行选项：
 ```text
@@ -114,7 +114,7 @@ GetDeviceRunContainerOptions(ctx, pod, container)   m.GetDeviceRunContainerOptio
 
 ### 4.3 进入 CRI config（kuberuntime_container.go）
 
-`DeviceRunContainerOptions` 经 `makeDevices`（kuberuntime_container.go `makeDevices+0`，:498）转成 CRI `runtimeapi.Device`，`makeCDIDevices+0`（:514）转 CDI 设备——进入 `CreateContainer` 的 CRI config。
+`DeviceRunContainerOptions` 经 `makeDevices`（kuberuntime_container.go `makeDevices+0`，:498）转成 CRI `runtimeapi.Device`，`makeCDIDevices+0`转 CDI 设备——进入 `CreateContainer` 的 CRI config。
 
 ---
 
@@ -136,44 +136,107 @@ GetDeviceRunContainerOptions(ctx, pod, container)   m.GetDeviceRunContainerOptio
 
 ```text
 GPU Pod 调度到节点
-├── admit 阶段：m.Allocate (manager.go:425)
-│    └── endpoint.allocate (endpoint.go:109) → 插件 Allocate gRPC
+├── admit 阶段：m.Allocate (devicemanager/manager.go)
+│    └── endpoint.allocate (devicemanager/endpoint.go) → 插件 Allocate gRPC
 │         └── AllocateResponse（GPU 设备 ID + env + mounts）
 │              └── podDevices 记录 + checkpoint
-└── 创建容器：m.GetDeviceRunContainerOptions (manager.go:1085)
+└── 创建容器：m.GetDeviceRunContainerOptions (devicemanager/manager.go)
      └── DeviceRunContainerOptions{Devices...}
-          └── makeDevices (kuberuntime_container.go:498) → CRI runtimeapi.Device
+          └── makeDevices (kuberuntime_container.go) → CRI runtimeapi.Device
                └── CreateContainer config → 容器拿到 GPU
 ```
 
 ---
 
-## 7. 验证与边界
+## 7. 一次真实操作示例（GPU Pod）
 
-### 7.1 代码回核
+场景：节点有 8 块 `nvidia.com/gpu`，Pod 请求 1 块。
 
-本专题所有「符号+偏移」均在 HEAD `782c049` 上复核：
-- `NewManagerImpl+0`（manager.go:147）、`newManagerImpl+0`（:155）、`m.PluginListAndWatchReceiver+0`（:322）、`m.Start+0`（:399）、`m.Allocate+0`（:425）、`m.GetCapacity+0`（:511）、`m.UpdateAllocatedDevices+0`（:627）、`m.GetDeviceRunContainerOptions+0`（:1085）、`m.AllocatePod+0`（:1257）
-- `newEndpointImpl+0`（endpoint.go:53）、`e.allocate+0`（:109）、`e.preStartContainer+0`（:121）
+| 步 | 动作 | 可见结果 |
+|---|---|---|
+| 1 | 厂商插件启动，向 `/var/lib/kubelet/plugins_registry/<socket>` 发 Register | kubelet `s.Register` 校验 socket/version，建 endpoint，起 ListAndWatch |
+| 2 | 插件 ListAndWatch 推 8 个设备 ID | kubelet `genericDeviceUpdateCallback` 更新容量 → 节点 `allocatable: nvidia.com/gpu: 8` |
+| 3 | GPU Pod 调度到本节点，admit 阶段 | `m.Allocate` 选 1 个设备，调 `e.allocate` → 插件返回 `AllocateResponse`（设备 ID/env/mounts） |
+| 4 | 分配落库 | `podDevices` 记录 + 写 checkpoint（kubelet 重启可恢复） |
+| 5 | 创建容器 | `m.GetDeviceRunContainerOptions` → `makeDevices` 转 CRI `Device` → 容器拿到 GPU |
+| 6 | Pod 删除 | 释放设备，更新容量回 8 |
+
+> 握手细节、设备选择策略、checkpoint 恢复均为代码推断；`[待运行验证]`。
+
+### 7.1 异常与边界
+
+| 场景 | 行为 |
+|---|---|
+| 插件注册时 socket 路径/version 非法 | `s.Register` 拒绝，插件不生效，节点无该扩展资源 |
+| ListAndWatch 断连 | kubelet 检测到流结束，endpoint 标不健康，容量归零/告警；插件重连后重新 Register |
+| Allocate 时无可分配设备 | admit 失败，Pod 事件报设备分配失败 |
+| kubelet 重启 | 从 checkpoint 恢复 `podDevices`，`m.UpdateAllocatedDevices` 对账 |
+| 插件推送设备健康=Unhealthy | 容量下调，调度器不再选该节点 |
+
+---
+
+## 8. NUMA 拓扑提示（topology_hints.go，补旧版缺口）
+
+设备管理器向 topology manager 提供提示，让容器内的设备（GPU/网卡）尽量落在同一 NUMA 节点，降低跨节点访存。
+
+**入口：**
+- `m.GetTopologyHints+0`：单容器维度，按容器请求的每类资源生成提示。
+- `m.GetPodTopologyHints+0`：Pod 维度（InitContainers 合并计算）。
+- 前置：`m.deviceHasTopologyAlignment+0` 判断该资源是否有拓扑信息（设备 `Topology` 非空），没有就不产提示。
+
+**核心算法 `m.generateDeviceTopologyHints+0`：**
+
+```text
+generateDeviceTopologyHints(resource, available, reusable, request)
+├── numaNodes = m.deviceNUMANodes(resource)        只取真正挂了设备的 NUMA 节点
+│     ↑ 关键裁剪：多 NUMA 平台(如 36 节点)若遍历全部机器节点是 O(2^n)，
+│       限定到「有设备的节点」把 n 降到有意义规模；无设备节点不贡献
+│       devicesInMask，排除它不改变 minAffinitySize / Preferred 计算
+├── minAffinitySize = len(numaNodes)               满足条件的最小 NUMA 跨度，随遍历收窄
+├── scoreHints = topologymanager.HintScoresNeeded  按策略决定是否要算 score
+│     ↑ resolve 一次而非每个 mask 都算（calculateDeviceScore 要遍历该资源所有设备）
+└── bitmask.IterateBitMasks(numaNodes, func(mask)):
+      ├── 数该 mask 内的设备数 devicesInMask
+      ├── devicesInMask >= request 且 mask 更小 → 收窄 minAffinitySize
+      ├── 校验 reusable 设备全在 mask 内（不在则 return 跳过此 mask）
+      └── 产出 TopologyHint{Nodes: mask, Preferred: mask.Count()==minAffinitySize}
+```
+
+**两个必保持的不变式：**
+1. **`minAffinitySize` 是「能装下 request 个设备的最小 NUMA 数」**——`Preferred=true` 只给跨度和它相等的 mask，保证 topology manager 优先选最小跨度的对齐方案。
+2. **可复用设备（`reusable`，容器重启复用的）必须整组落在同一 mask 内**——否则该 mask 直接跳过，避免重启后设备被拆到不同 NUMA。
+
+**score 计算（`m.calculateDeviceScore+0`）：** 仅当 topology manager 策略需要打分（`HintScoresNeeded` 为真）才算，遍历该资源所有设备统计落在 mask 内的数量——这是上面「按需 resolve」要省的开销。
+
+---
+
+## 9. 验证与边界
+
+### 9.1 代码回核
+
+本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核（源码根 `pkg/kubelet/cm/devicemanager/`）：
+- `manager.go`：`NewManagerImpl+0`、`newManagerImpl+0`、`m.PluginListAndWatchReceiver+0`、`m.genericDeviceUpdateCallback+0`、`m.Start+0`、`m.Allocate+0`、`m.GetCapacity+0`、`m.UpdateAllocatedDevices+0`、`m.GetDeviceRunContainerOptions+0`、`m.AllocatePod+0`
+- `endpoint.go`：`newEndpointImpl+0`、`e.allocate+0`、`e.preStartContainer+0`
+- `topology_hints.go`：`m.GetTopologyHints+0`、`m.GetPodTopologyHints+0`、`m.generateDeviceTopologyHints+0`、`m.deviceHasTopologyAlignment+0`、`m.deviceNUMANodes+0`
 - 插件 server：`pkg/kubelet/cm/devicemanager/plugin/v1beta1/server.go` · `NewServer+0`、`s.Start+0`（:86）、`s.Register+0`（:159）
-- CRI：`makeDevices+0`（kuberuntime_container.go:498）、`makeCDIDevices+0`（:514）
+- CRI：`makeDevices+0`、`makeCDIDevices+0`
 
-### 7.2 生产实测
+### 9.2 生产实测
 
 **未实测** `[待运行验证]`。三条 gRPC 通道实际握手、Allocate 设备选择、checkpoint 恢复均为代码推断，未在真实 GPU 节点抓 gRPC/查 checkpoint 验证。
 
-### 7.3 已知缺口
+### 9.3 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| topology hints | 未深挖 | `topology_hints.go` 的 NUMA 拓扑提示未展开 |
+| topology hints | **已补**（§8） | NUMA 拓扑提示已展开：`generateDeviceTopologyHints` 遍历 bitmask、`minAffinitySize`、Preferred |
 | device 健康与重注册 | 未深挖 | 插件断连重注册（`TestDevicePluginReRegistration`）细节未读 |
 | checkpoint 格式 | 未深挖 | `checkpoint/checkpoint.go` 的持久化格式未读 |
 | CDI 设备 | 未深挖 | `makeCDIDevices` 的 CDI 规范细节未展开 |
 
-### 7.4 修改联动
+### 9.4 修改联动
 
-- 改 Register 校验 → `s.Register`（server.go:159），同步本文 §3.1。
+- 改 Register 校验 → `s.Register`（`s.Register+0`），同步本文 §3.1。
 - 改分配 → `m.Allocate`/`e.allocate`，同步 §4.1。
 - 改 CRI 集成 → `makeDevices`/`makeCDIDevices`，同步 §4.3。
 
