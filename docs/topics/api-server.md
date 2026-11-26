@@ -571,13 +571,45 @@ proxyHandler.ServeHTTP(w, req)
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| 认证 authenticator 各 provider 细节 | 未深挖 | client-cert/OIDC/service-account token 各自实现未逐行读 |
+| 认证 authenticator 各 provider 细节 | **已补**（§8.4） | client-cert(x509.NewDynamic)/OIDC/SA(legacy+JWT)/anonymous 逐个 append 后 union.New 串联；anonymous 必须用 NewFailOnError |
 | RBAC authorizer 决策细节 | 未深挖 | role/clusterrole 聚合、通配符匹配未展开 |
 | OpenAPI 生成 | 未深挖 | schema 聚合与 v2/v3 差异未读 |
-| watch cache 一致性 | 未深挖 | cache 与 etcd 的 RV 对齐、bookmark 机制未展开 |
-| CRD establish controller | 未深挖 | CRD 变为 established 的控制循环未读 |
+| watch cache 一致性 | **已链接**（[etcd-watch链路](etcd-watch链路.md)） | 专篇讲透容量自适应/bookmark/起始 RV，本篇不重复 |
+| CRD establish controller | **已链接**（[CRD建立与懒分发](CRD建立与懒分发.md)） | 专篇讲透置 Established 条件，本篇不重复 |
 
-### 8.4 修改联动
+### 8.4 authenticator 各 provider 的装配（`pkg/kubeapiserver/authenticator/config.go`，补缺口）
+
+认证链不是硬编码，而是按配置**逐个 append 到 `authenticators []`，最后用一个 union authenticator 串起来**（`config.go`）：
+
+| provider | 符号 | 说明 |
+|---|---|---|
+| client-cert | `x509.NewDynamic(config.ClientCAContentProvider.VerifyOptions, x509.CommonNameUserConversion)` | 动态 CA（可热更新）验证客户端证书；`CommonNameUserConversion` 把证书 CN 当用户名 |
+| OIDC | `oidc.New(ctx, oidc.Options{...})` | OIDC issuer 的 JWT |
+| service-account（legacy） | `newLegacyServiceAccountAuthenticator(...)` → `serviceaccount.NewLegacyValidator` | 旧式 SA token（Secret 里存的 token，可配 lookup） |
+| service-account（JWT） | 走 `jwtAuthenticators`，由 `authenticator.WrapAudienceAgnosticToken(apiAudiences, tokenunion.NewFailOnError(jwtAuthenticators...))` 包装 | 绑定 SA token（projected），按 audience 校验；`NewFailOnError` 正确处理空切片 |
+| anonymous | `anonymous.NewAuthenticator(config.Anonymous.Conditions)` | 匿名（带条件） |
+
+**装配规则（关键，`config.go:231~246`）：**
+```text
+若 authenticators 为空：
+  Anonymous.Enabled → 只返回 anonymous authenticator
+  否则              → 返回 nil（无认证）
+否则：
+  authenticator = union.New(authenticators...)              ← 多 provider 并列，任一成功即可
+              = group.NewAuthenticatedGroupAdder(authenticator)  ← 给已认证用户补 system:authenticated 组
+  若 Anonymous.Enabled:
+      authenticator = union.NewFailOnError(authenticator, anonymous.NewAuthenticator(...))
+```
+
+**两个必须保持的语义：**
+1. **anonymous 用 `NewFailOnError` 而非普通 `New`**——注释明说：认证链返回错误时要**返回错误**，不能把「坏 bearer token / 无效用户名密码」当成匿名放行。普通 `union.New` 会把错误吞成「未认证→尝试下一个」，这里必须区分「没凭据」和「凭据无效」。
+2. **token 类 provider 单独用 `tokenunion`**——`tokenAuth = tokenunion.New(tokenAuthenticators...)`、JWT 用 `tokenunion.NewFailOnError`。token 校验和请求级认证是两条不同的 union 链。
+
+**与 RBAC 的分工**（本篇只讲这句）：SA token 解决「我是谁」（认证），RBAC 解决「我能干啥」（授权）。role 聚合与通配符匹配属授权侧细节，不在本篇展开。
+
+> 另两个缺口已有专篇，直接引用不重复：**watch cache 一致性 / bookmark** 见 [etcd-watch链路](etcd-watch链路.md)（§3.2 容量自适应、§2.4 bookmark、§2.2 起始 RV 三分支）；**CRD establish controller** 见 [CRD建立与懒分发](CRD建立与懒分发.md)（§4 establish 控制器置 Established 条件）。
+
+### 8.5 修改联动
 
 改动这些前必查：
 - 改中间件顺序 → `DefaultBuildHandlerChain`（config.go），同步本文 §3。
