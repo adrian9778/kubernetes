@@ -389,11 +389,48 @@ getCrossNodesVictims
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| 环（cycle）检测 | 未逐行读 | 旧文档提过 Foreground 删除的环检测误报，当前工作区未逐行复核 `attemptToDeleteItem`，标 `[源码未确认]` |
+| 环（cycle）检测 | 未逐行读（本篇范围外，属 GC finalizer 侧） | 旧文档提过 Foreground 删除的环检测误报，当前工作区未逐行复核 `attemptToDeleteItem`，标 `[源码未确认]` |
 | `isRunningPreemption` 完整分支 | 部分未读 | 函数体只读了签名与注释语义，无 DRAPreemption / 有 DRAPreemption 两条分支的逐行实现未全读 |
-| `RankNodes` / `Reserve` / `Unreserve` | 未深挖 | `DefaultPreemption` 的 RankNodes、PodGroup Reserve 扩展未逐行读 |
-| PodGroup 抢占 actuation | 未深挖 | `ActuatePodGroupPreemption` 与 `buildCurrentNominatingInfos` 未逐行读 |
+| `RankNodes` / `Reserve` / `Unreserve` | **已补**（见 DefaultPreemption 节） | 一个插件实现 PostFilter+RankNodes+Reserve 三角色；RankNodes 见 scheduler 过滤打分 §3.8 |
+| PodGroup 抢占 actuation | **已补**（同节） | ActuatePodGroupPreemption 异步新建 Background ctx（跑完本周期）；buildCurrentNominatingInfos 用 ModeOverride 记每 Pod 提名 |
 | `NominationExtensions` 扩展点 | 归 DRA 篇 | 本篇只记录其存在与归属，实现细节未在本篇展开 |
+
+#### 3.2.1 DefaultPreemption 的 RankNodes / Reserve 与 PodGroup 抢占（补缺口）
+
+`DefaultPreemption` 一个插件同时实现三个角色（`default_preemption.go:107~109` 的断言）：
+```go
+var _ fwk.PodGroupPostFilterPlugin = &DefaultPreemption{}   // Preempt（选 victim）
+var _ framework.RankNodesPlugin        = &DefaultPreemption{}   // 给候选节点排 Rank
+var _ fwk.ReservePlugin                = &DefaultPreemption{}   // Reserve/Unreserve
+```
+
+- **RankNodes**：抢占选出 victim 后，给可容纳 preemptor 的候选节点排 Rank——这是 PodGroup/gang 抢占周期里「选哪个节点放被抢占的 PodGroup」的依据（RunRankNodesPlugins 见 [scheduler过滤打分框架](scheduler过滤打分框架.md) §3.8，**第一个 Success 插件胜出**）。
+- **Reserve/Unreserve**：`reserveStateKey = "Reserve" + Name`（`:48~49`）把抢占结果记进 CycleState——Reserve 阶段锁定 victim，Unreserve 在后续失败时回滚。
+- **victim 粒度（`:58~59` 注释）**：对 PodGroup victim，`Preempt` **每个受影响节点调一次**（`nodeInfo` 是该节点的视角），但 `victim` 始终代表**跨所有节点的整个 PodGroup**——这是 PodGroup 抢占与单 Pod 抢占最本质的区别。
+
+#### `ActuatePodGroupPreemption`——执行驱逐（`preemption/executor.go` · `ActuatePodGroupPreemption+0`）
+```text
+ActuatePodGroupPreemption(ctx, candidate, pgInfo, pluginName)
+├── podGroupPreemptor = {pgInfo, pods: GetAllUnscheduledPods()}
+├── EnableAsyncPreemption → prepareCandidateAsync + return nil   ← 异步，不阻塞本周期
+└── 否则 → prepareCandidate（同步）
+```
+`prepareCandidateAsync+0`（KEP-4832 异步抢占）的关键点：
+- **故意新建 `context.Background()` 派生 ctx**（`:236~238` 注释）——驱逐过程要在**本调度周期结束后继续跑完**，不能继承会被取消的 cycle ctx。
+- victim 已有 `DeletionTimestamp` → **跳过重复 API 调用**，直接 `assumeVictim`（`:243~247`）——优雅删除已开始就不必再发一次。
+- victimPods 为空 → `cancel()` 直接返回。
+
+#### `buildCurrentNominatingInfos`——记录每个未调度 Pod 的提名（`podgrouppreemption.go` · `buildCurrentNominatingInfos+0`）
+```text
+buildCurrentNominatingInfos(preemptor) → map[NamespacedName]*NominatingInfo
+└── for pod in preemptor.GetAllUnscheduledPods():
+        n[podKey] = &NominatingInfo{
+            NominatingMode:    ModeOverride,               ← 覆盖式提名
+            NominatedNodeName: pod.Status.NominatedNodeName,  ← 用 Pod 当前已提名的节点
+        }
+```
+- **作用**：为 PodGroup 的每个未调度 Pod 建一条提名记录，`ModeOverride` 表示「用 Pod 当前 `Status.NominatedNodeName` 覆盖」——抢占后这些 Pod 会被提名到 victim 腾出的节点。
+- 这是抢占 actuation 与「被抢占 Pod 重新入队」之间的衔接：nominating info 决定重试时 Pod 优先去哪个节点。
 
 ### 3.3 修改联动清单、源码索引与关联文档
 
