@@ -573,7 +573,7 @@ proxyHandler.ServeHTTP(w, req)
 |---|---|---|
 | 认证 authenticator 各 provider 细节 | **已补**（§8.4） | client-cert(x509.NewDynamic)/OIDC/SA(legacy+JWT)/anonymous 逐个 append 后 union.New 串联；anonymous 必须用 NewFailOnError |
 | RBAC authorizer 决策细节 | **已补**（见 RBAC 节） | 聚合由 clusterroleaggregation controller 做（非 authorizer）；按 selector 收集 PolicyRule 去重后 server-side apply；strategy.go 只校验 label selector |
-| OpenAPI 生成 | 未深挖 | schema 聚合与 v2/v3 差异未读 |
+| OpenAPI 生成 | **已补**（§8.5） | v2(DefaultOpenAPIConfig)/v3(DefaultOpenAPIV3Config) 双轨，共用 getOpenAPIDefinitions；v3 无 ProtocolList、Definitions 构造期物化 |
 | watch cache 一致性 | **已链接**（[etcd-watch链路](etcd-watch链路.md)） | 专篇讲透容量自适应/bookmark/起始 RV，本篇不重复 |
 | CRD establish controller | **已链接**（[CRD建立与懒分发](CRD建立与懒分发.md)） | 专篇讲透置 Established 条件，本篇不重复 |
 
@@ -630,7 +630,31 @@ ClusterRoleAggregationController.syncClusterRole+0（pkg/controller/clusterrolea
 - **通配符**：RBAC 的 `*`（如 `resources: ["*"]`）在 authorizer 匹配时按字面通配处理；聚合阶段只是原样搬运 PolicyRule，不展开通配符。
 - **与认证的分工**：SA token 解决「我是谁」（认证，见 §8.4 authenticator 节），RBAC 解决「我能干啥」（授权）——authorizer 拿认证出的 user/groups 去匹配 RoleBinding→Role 的 PolicyRule。
 
-## 8.5 修改联动
+### 8.5 OpenAPI 生成：v2 与 v3 双轨（补缺口）
+
+apiserver 同时维护 **OpenAPI v2（Swagger）与 v3 两套 spec**，由两个独立 Config 驱动（`pkg/controlplane/apiserver/config.go:195~198`）：
+
+```text
+genericConfig.OpenAPIConfig    = DefaultOpenAPIConfig(getOpenAPIDefinitions, namer)      ← v2
+genericConfig.OpenAPIV3Config  = DefaultOpenAPIV3Config(getOpenAPIDefinitions, namer)    ← v3
+```
+
+**两套 Config 的构造（`staging/.../server/config.go`）：**
+
+| | `DefaultOpenAPIConfig+0`（v2） | `DefaultOpenAPIV3Config+0`（v3） |
+|---|---|---|
+| 用途 | 构建 OpenAPI **V2** spec | 构建 OpenAPI **V3** spec |
+| 类型 | `openapicommon.Config` | `openapicommon.OpenAPIV3Config` |
+| Response 类型 | `spec.Response`（v2） | `spec3.Response`（v3） |
+| ProtocolList | `["https"]` | 无此字段 |
+| Definitions | 由 `GetDefinitions` 惰性取 | 构造期就物化 `Definitions = getDefinitions(...)` |
+
+- **共用同一份 `getOpenAPIDefinitions`**：v2/v3 从同一 definitions 源取模型，描述同一套 API，只是序列化成不同 OpenAPI 版本。
+- **v3 是当前主推**：CRD 的 OpenAPI 发布（见 [apiserver-discovery与OpenAPI](apiserver-discovery与OpenAPI.md) §6.7）走 v3（`MergeSpecsV3`/`mergeSpecV3`）；v2 另有 `MergeSpecs`。
+- **差异要点**：v3 没有 `ProtocolList`（协议在 servers 字段表达）；v3 的 Definitions 构造期物化、v2 惰性；Response 分属 `spec`/`spec3` 两套类型。
+- `ApplyTo` 同时接收 `OpenAPIConfig` 与 `OpenAPIV3Config`（`:227`）——认证等中间件注册对两套 spec 都生效。
+
+### 8.6 修改联动
 
 
 改动这些前必查：
