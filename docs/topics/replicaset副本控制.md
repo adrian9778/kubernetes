@@ -240,9 +240,9 @@ spec.replicas=3
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | getPodsToDelete 完整优先级 | 未逐行读 | 各删除理由（scale-down、node 缩容、Pod 被驱逐等）权重细节未展开 |
-| scheduling 集成（PodGroup） | 未深挖 | workload/PodGroup lister 的 gang 调度集成未读 |
-| consistencyStore | 未深挖 | OnWrite 一致性记录未展开 |
-| minReadySeconds | 未深挖 | available 判定的 minReadySeconds 细节未读 |
+| scheduling 集成（PodGroup） | **已补**（§7.4） | workload/podGroup lister 注入；manageReplicas 注入 SchedulingGroup；MixedSchedulingGroup 防混跑 |
+| consistencyStore | **已补**（§7.4） | StaleControllerConsistency gate；OnWrite 记 RS 维度 Pod RV（读己之写）；关闭时 Noop |
+| minReadySeconds | **已补**（§5.1） | available 判定走 IsPodAvailable(pod, MinReadySeconds, now) |
 
 ### 7.4 修改联动
 
@@ -250,7 +250,48 @@ spec.replicas=3
 - 改删除选择 → `getPodsToDelete`，同步 §4.3。
 - 改抑制逻辑 → `SatisfiedExpectations`，同步 §3.2。
 
-### 7.5 基准核对说明（2026-11-26，HEAD `95f66635edf`）
+### 7.5 consistencyStore 与 PodGroup gang 调度集成（补缺口）
+
+#### consistencyStore——读己之写的一致性记录（补缺口）
+
+构造时按 `StaleControllerConsistencyReplicaSet` feature gate 二选一（`replica_set.go:177~198`）：
+```text
+gate 开启 → consistencyStore = NewConsistencyStore({pod, replicaSet: 两个 informer store})
+            podWriteCallback = func(pod, rs):
+                rs == nil → return
+                consistencyStore.WroteAt({ns, rs.Name}, rs.UID, podGroupResource, pod.ResourceVersion)
+gate 关闭 → NewNoopConsistencyStore()
+```
+- **作用**：每次 CreatePods/DeletePod 经 `RealPodControl.OnWrite: podWriteCallback` 回调，记录「这个 RS 最近写到的 Pod RV」——用于判断「我写的改动 informer 是否已经观测到」（读己之写，read-after-write），避免 expectations 之外的过早调谐。
+- **键是 RS（不是 Pod）**：`WroteAt` 记的是 `rs.Name`/`rs.UID` + `pod.ResourceVersion`——按 owner 维度记录，因为调谐是按 RS 触发的。
+- `NoopConsistencyStore` 让 gate 关闭时零开销。
+
+#### PodGroup / Workload gang 调度集成（补缺口）
+
+RS 控制器可持有 `workloadLister` + `podGroupLister`（`replica_set.go:139~141`），**仅在 `WorkloadWithDeployment` 类 gate 启用时注入**（`:167` 注释）。集成路径：
+
+```text
+addSchedulingInformers(workloadInformer, podGroupInformer)        :218
+manageReplicas(ctx, activePods, rs, podGroup *schedulingv1beta1.PodGroup)   :680
+├── diff < 0（要建 Pod）时：
+│   ├── 若 podGroup != nil 且存在 activePod 缺 SchedulingGroup：
+│   │     发 MixedSchedulingGroup Warning 事件 + podGroup = nil      :713~719
+│   │       ↑ 注释：避免混跑「有/无 schedulingGroup」的 Pod——对 gang 调度尤其致命，
+│   │         因为 PodGroup 永远到不了 minCount
+│   └── podGroup != nil → 深拷贝模板，注入
+│         t.Spec.SchedulingGroup = &PodSchedulingGroup{PodGroupName: &podGroup.Name}   :727
+│     （不改 stored template，只改本次创建用的副本）
+└── 再走 slowStartBatch 创建
+```
+
+**三个必保持的语义：**
+1. **不混跑**：同一 RS 的活跃 Pod 若有的带 SchedulingGroup、有的不带，新建的会 `podGroup = nil`（不带 gang），并发 Warning——否则 PodGroup 的 minCount 永远凑不齐，gang 调度死锁。
+2. **不改 stored template**：注入 SchedulingGroup 用 `rs.Spec.Template.DeepCopy()`（`:726`），避免反写 RS 对象触发新一轮 update。
+3. **这是 v1beta1 调度 API**（`schedulingv1beta1.PodGroup`/`PodSchedulingGroup`）——属 gang/批调度扩展，非核心调度。
+
+> 与 `consistencyStore` 的关系：两者都是 `StaleControllerConsistency*` / `WorkloadWithDeployment` 类 gate 控制的可选增强，gate 关闭时分别退化为 Noop / 不注入。
+
+### 7.6 基准核对说明（2026-11-26，HEAD `95f66635edf`）
 
 旧基准 `master@782c049`（2026-11-19）→ `adrian@6bf0bfd5` → 当前 HEAD `adrian@95f66635edf`。replicaset/replication 副本控制链路在整个漂移区间**零改动**（`6bf0bfd..HEAD` 非 docs 代码 0 文件），全部锚点 def 行经当前 HEAD grep 复核与本文记法一致。本轮除更新基准外，还订正 §4.3 删除优先级（漏 pod-deletion-cost、rank 档写错）、补 §5.1 minReadySeconds availability、加 §1.3 例子与 §1.4 异常边界。
 
