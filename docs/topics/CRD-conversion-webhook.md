@@ -253,10 +253,50 @@ ConvertToVersion(in, target)
 | 转换失败处理 | 未深挖 | **已补**（§1.4、§3.2：六类失败分类 + 错误传播） |
 | 结构相同判定 | 旧版描述有误 | **已订正**（§2.2：None 无结构比较，nopConverter 原样返回） |
 | safe 包装拷贝范围 | 旧版描述有误 | **已订正**（§4.2：仅 webhook 路径 DeepCopy） |
-| conversion webhook 配置 | 未深挖 | 部分——`webhookClientConfigForCRD` 已定位；ConversionReview 版本协商未逐行读 |
-| field label 转换 | 未深挖 | 锚点已定位（`crConverter.ConvertFieldLabel+0`），label 映射细节未展开 |
+| ConversionReview 版本协商 | **已补**（见版本协商节） | 按 CRD 声明的 conversionReviewVersions 顺序取第一个 apiserver 支持的版本（v1/v1beta1） |
+| field label 转换 | **已补**（同节） | metadata.name 恒可用；namespace 仅 namespaced；其它须在 selectableFields 声明，否则报 not supported |
 
-### 7.4 修改联动
+### ConversionReview 版本协商与 field label 转换（补缺口）
+
+#### ConversionReview 版本协商（`webhook_converter.go` · `createConversionReviewObjects+0`）
+
+webhook 用 `ConversionReview` 对象通信，**版本由 CRD 声明的 `conversionReviewVersions` 列表按序协商**：
+
+```text
+createConversionReviewObjects(conversionReviewVersions, objects, apiVersion, requestUID)
+└── for version in conversionReviewVersions:        ← 按 CRD spec 里声明的顺序
+      switch version:
+        case "v1beta1" → 用 v1beta1.ConversionReview{Request{Objects,DesiredAPIVersion,UID}, Response{}}
+        case "v1"      → 用 v1.ConversionReview{...}
+返回 (request, response)，两者都用同一选定版本构造
+列表里一个支持的版本都没有 → error "no supported conversion review versions"
+```
+
+- **关键语义：取 CRD 声明列表里第一个 apiserver 也支持的版本**——不是取最新，而是「客户端声明顺序优先」。CRD 写 `[v1beta1, v1]` 就用 v1beta1，写 `[v1, v1beta1]` 才用 v1。
+- apiserver 侧支持的版本集合是 `[]GroupVersion{v1, v1beta1}`（`webhook_converter.go:50`），两者都已注册 scheme。
+- `DesiredAPIVersion`/`UID` 填进 Request——webhook 据此知道要转成哪个版本、以及匹配响应（requestUID 防串）。
+
+#### field label 转换（`converter.go` · `crConverter.ConvertFieldLabel+0`）
+
+字段标签（用于 `--field-selector`）在 CR 上要经过转换器校验：
+
+```text
+ConvertFieldLabel(gvk, label, value)
+├── label == "metadata.name"                          → 原样放行
+├── !clusterScoped && label == "metadata.namespace"   → 原样放行（仅 namespaced CR）
+└── default:
+      groupFields = selectableFields[gvk.GroupVersion()]
+      groupFields.Has(label) → 原样放行                 ← CRD 声明过该 SelectableField
+      否则 → error "field label not supported: <label>"
+```
+
+**三个必保持的语义：**
+1. **`metadata.name` 恒可用**；`metadata.namespace` 仅对 **namespaced** CR 可用（cluster-scoped 的 CR 没有 namespace 标签，放行会语义错误）。
+2. **其它 label 必须在 CRD 的 `spec.versions[].selectableFields` 里声明过**（`selectableFields` map 按 GroupVersion 建，见 §2.2 工厂里收集 SelectableFields）——没声明就返回 "field label not supported"，客户端用该字段选择器会被拒。
+3. **这是 admission 之外的独立校验点**：CR 的 field-selector 支持不是自动的，CRD 作者必须显式声明 `selectableFields`，转换器据此放行。
+
+## 修改联动
+
 
 - 改转换分派 → `m.NewConverter` / `NewCRConverterFactory`，同步本文 §2。
 - 改 webhook 调用/失败分类 → `webhookConverter.Convert` / `getObjectsToConvert` / 各 `Metrics.Observe...`，同步 §3。
