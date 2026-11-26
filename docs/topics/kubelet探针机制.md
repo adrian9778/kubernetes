@@ -424,11 +424,11 @@ flowchart TD
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| HTTP/TCP/exec/gRPC 探测器内部实现 | 未深挖 | 只覆盖 prober 分派层；各探测器超时/连接细节未展开 |
+| HTTP/TCP/exec/gRPC 探测器内部实现 | **已补**（§8.4） | HTTP 每次新建 client.Timeout=timeout+h2c 变体；TCP 只建连不发包；exec/gRPC 超时在 CRI 侧 |
 | `ContainerScopedProbes` gate 默认值与成熟度 | `[源码未确认]` | 已确认 gate 名与装配点（`newProbeManager`），但未核对该 gate 当前 default/off 状态与版本说明，见未决项 |
 | container-bound 路径的 `startProbesLocked`/`ensureWorkerLocked`/`onStartupSucceeded`/`onWorkerExit` 内部 | 未深挖 | 已确认定义行与职责（worker 建/停、startup 交棒、退出回收），函数体未逐行展开 |
 | container-bound 与 pod 级路径的行为差异边界 | 未深挖 | 两路径对 `UpdatePodStatus` 的实现不同（container-bound 直接读缓存，pod 级走继承纠偏），完整等价性未逐分支比对 |
-| 探针指标 | 未深挖 | `ProberResults`/`ProberDuration`/`ActiveProbes` 已确认定义，采集口径与告警用法未展开 |
+| 探针指标 | **已补**（§8.5） | ProberResults Counter/ProberDuration Histogram 按 result 分档；告警看增速非绝对值 |
 | 生产探针观测 | `[待运行验证]` | 未在真实集群观测探针触发频率、kubelet 重启场景与容器重启 |
 | 优雅终止窗口的 readiness 时序 | `[待运行验证]` | 「readiness 在终止期继续」的可见效果未实测 |
 
@@ -437,7 +437,37 @@ flowchart TD
 1. `ContainerScopedProbes` 与 `ChangeContainerStatusOnKubeletRestart` 在 `6bf0bfd51d7` 的**默认开启状态与阶段**未逐字核对（`pkg/features/kube_features.go` 中仅确认 gate 名与注册项存在），文档因此不写死「默认开/关」，只描述「开启时走 container-bound 路径」。
 2. container-bound 路径在 **worker 退出后、容器真正拆除前**的结果保留窗口，以及 `CleanupPods` 的指标 series 删除（`deleteMetricSeries`）具体触发时机未逐行核实。
 
-### 3.3 修改联动清单、源码索引与关联文档
+### 8.4 各探测器的连接/超时细节（补缺口）
+
+四类探测器都走 `probe.ProbeDialer()` 这一个拨号器（统一超时/网络栈），差别在上层协议：
+
+| 探测器 | 实现 | 连接/超时要点 |
+|---|---|---|
+| HTTP | `pkg/probe/http/http.go` · `httpProber.Probe+0` | 每次 Probe 新建 `&http.Client{Timeout: timeout, Transport: pr.transport}`——**超时按次生效**；transport 由 `utilnet.SetTransportDefaults` 包一层，DialContext 用 `probe.ProbeDialer()`；另有 `ProbeH2C+0` 走 `h2cTransport`（`SetUnencryptedHTTP2(true)`，明文 HTTP/2 prior-knowledge） |
+| TCP | `pkg/probe/tcp/tcp.go` · `tcpProber.Probe+0` → `DoTCPProbe+0` | `d := probe.ProbeDialer(); d.Timeout = timeout` 后 `d.DialContext(ctx,"tcp",addr)`——**只建连不发包**，连上即成功 |
+| exec | prober 分派层调 CRI `ExecSync` | 超时由 CRI 侧执行超时控制（不是 kubelet 拨号） |
+| gRPC | 走 CRI `ExecSync`（grpc probe） | 同 exec，超时在 CRI 侧 |
+
+**HTTP 的两个细节：**
+- **超时是 client 级**（`http.Client.Timeout`），覆盖连接+发请求+读响应全程——所以 HTTP 探针的 `timeoutSeconds` 是整次探测的上限，不是单阶段。
+- **`followNonLocalRedirects`** 决定 3xx 是否跟随（`New+0` / `NewWithTLSConfig+0` 的入参），默认不跟随非本地重定向，避免探针被重定向到别处误判成功。
+
+### 8.5 探针指标（`pkg/kubelet/prober/probe_result.go`，补缺口）
+
+三个指标的定义与采集口径（`recordProbeResult` 内，按结果分支）：
+
+| 指标 | 类型 | 采集点 | 标签 |
+|---|---|---|---|
+| `ProberResults` | Counter | 成功 → `With(proberResultsSuccessfulMetricLabels).Inc()`；失败 → `...Failed...`；未知 → `...Unknown...`（`probe_result.go:76~81`） | 按 result 分档的预置 label 组 |
+| `ProberDuration` | Histogram（Observe 秒） | 每次探测结束 `Observe(time.Since(startTime).Seconds())`（`:77`/`:82`） | 同 ProberResults 的 label 组 |
+| `ActiveProbes` | Gauge | prober_manager 侧记录当前在跑的探测数 | — |
+
+**告警用法口径：**
+- `ProberResults{result="failed"}` 的**增速**才是探针失败的信号（单个 Pod 重启会带来几条 failed，不是事故）。
+- `ProberDuration` 看的是**探测本身耗时**（含拨号/响应），持续偏高说明被探测端响应慢或节点网络抖动，而非容器不健康。
+- `ActiveProbes` 长期高位说明探测并发堆积（通常是被探测端 hang 住拖住了 worker）。
+
+**注意**：这些是**探测执行层**的指标，不等于「容器健康状态」——容器是否 restart 取决于探针结果喂给 worker 后的重启策略，不是单看 ProberResults。
 
 **改动这块前必查：**
 - 改探针类型 → 同步 `prober.probe` 的 switch、`runProbe` 的分派，以及 `probeSpec` 的取值。
