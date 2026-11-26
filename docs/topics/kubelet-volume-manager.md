@@ -246,7 +246,7 @@ Pod 调度到节点 → kubelet SyncPod → WaitForAttachAndMount (volume_manage
 
 ---
 
-## 6.5 operationexecutor 的并发去重（`pendingOperations`，补缺口）
+### 6.5 operationexecutor 的并发去重（`pendingOperations`，补缺口）
 
 四个卷操作（Attach/Detach/Mount/Unmount）**不是**直接调卷插件，而是全部经 `oe.pendingOperations.Run(...)`（`operation_executor.go`，字段 `:751`）——这是并发去重的核心：
 
@@ -261,7 +261,7 @@ Pod 调度到节点 → kubelet SyncPod → WaitForAttachAndMount (volume_manage
   **为什么**：RWO 卷同一时刻只能挂一个节点，键里带 nodeName 会允许「同时尝试挂到 A 和 B」；不带 nodeName 才能把 RWO 的跨节点重复 attach 也挡住。可多挂载（RWX）的卷才按节点分开去重。
 - 这套机制保证 reconcile 反复触发时，同一卷操作不会并发打两次（否则 attach/detach 竞态会损坏挂载状态）。
 
-## 6.6 SELinux 卷指标（补缺口）
+### 6.6 SELinux 卷指标（补缺口）
 
 SELinux 卷上下文相关指标在 `cache/desired_state_of_world_selinux_metrics.go`，共 **6 个 Counter**（三组 error/warning 配对）：
 
@@ -301,10 +301,31 @@ SELinux 卷上下文相关指标在 `cache/desired_state_of_world_selinux_metric
 | reconstruct 重启重建 | 未深挖 | **已补**（§4.1 定位 + §5 时序；逐行重建逻辑未展开） |
 | operationexecutor 并发去重 | **已补**（§6.5） | pendingOperations 按 (volume,pod,node) 三级键判重；RWO attach 不带 nodeName 才能挡跨节点重复 attach |
 | 卷插件接口（CSI/in-tree） | 未深挖 | 未展开，见 [20-CSI存储插件](../sourceReader/20-CSI存储插件.md) |
-| 卷扩容内部 | 未深挖 | 锚点已定位（`rc.expandVolume+0`），插件侧扩容未读 |
+| 卷扩容触发路径 | **已补**（见卷扩容节） | 挂载返回 FsResizeRequiredError 才触发；ExpandInUseVolume 也走 pendingOperations 去重；插件侧扩容见 20-CSI 篇 |
 | SELinux 卷指标 | **已补**（§6.6） | 6 个 Counter（container/pod-mismatch/volume-mismatch 三组 error+warning）；error 值会因重试累加、大于实际数 |
 
+#### 7.3.1 卷扩容的触发与执行路径（`reconciler_common.go`，补缺口）
+
+在线扩容不是独立流程，而是**挂在 mountOrAttachVolumes 的错误分支上**——挂载时发现文件系统需要扩容才触发：
+
+```text
+mountOrAttachVolumes → mountAttachedVolumes
+└── 调 mountVolume 尝试挂载，若返回 FsResizeRequiredError：
+      else if cache.IsFSResizeRequiredError(err):                    reconciler_common.go:314
+        fsResizeRequiredErr = err.(cache.FsResizeRequiredError)
+        rc.expandVolume(logger, volumeToMount, CurrentSize)          :316
+             └── operationExecutor.ExpandInUseVolume(volumeToMount, asw, currentSize)  :323
+                  └── GenerateExpandInUseVolumeFunc → pendingOperations.Run   ← 走并发去重
+```
+
+**三个必保持的语义：**
+1. **扩容由挂载错误触发，不是主动扫描**：`IsFSResizeRequiredError` 携带 `CurrentSize`——卷插件在挂载时发现「PVC 要的容量 > 文件系统当前容量」就返回这个错误，reconciler 据此发起在线扩容（expand-in-use）。
+2. **扩容也走 pendingOperations**：`ExpandInUseVolume` 最终经 `GenerateExpandInUseVolumeFunc` → `pendingOperations.Run`，与 attach/mount 共用并发去重——同一卷不会同时扩容又挂载。
+3. **非预期错误只记日志**：`expandVolume+0` 里 `err != nil && !isExpectedError(err)` 才打 Error；预期内的（如扩容进行中）不刷错误日志。
+- **`continue` 跳过的分支**（`:302~311`）：volume 已从分配的 Pod spec 移除（含 kubelet 重启后重建为 VolumeMountUncertain 的），但还在 desiredStateOfWorld 里等容器终止——这种**跳过挂载**，因为其 Secret/ConfigMap watch 和 NodeAuthorizer 授权已被撤销，强行挂会失败并 back off UnmountVolume。
+
 ### 7.4 修改联动
+
 
 - 改调谐循环/门控 → `rc.reconcile` / `rc.readyToUnmount` / `unmountVolumes` / `mountOrAttachVolumes`，同步本文 §4。
 - 改重启重建 → `reconstructVolumes` / `cleanOrphanVolumes` / `updateReconstructedFromNodeStatus`，同步 §4.1、§5。
