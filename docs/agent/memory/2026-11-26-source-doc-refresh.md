@@ -79,7 +79,17 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。七批共 **18 篇**，各一 commit，共修 **22 处真实语义错误/遗漏 + 补 38 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。八批共 **20 篇**，各一 commit，共修 **24 处真实语义错误/遗漏 + 补 44 处机制**。
+
+## 第八批（按未填缺口数排序）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| api-server | 6→3 | §8.4 authenticator 装配（client-cert/OIDC/SA legacy+JWT/anonymous 逐个 append 后 union.New；**anonymous 必须用 NewFailOnError** 防坏凭据当匿名放行）；watch-cache/CRD-establish 链接专篇 |
+| kubelet探针机制 | 6→4 | §8.4 各探测器连接/超时（HTTP 每次新建 client.Timeout 覆盖全程、TCP 只建连不发包、exec/gRPC 超时在 CRI 侧）；§8.5 ProberResults/ProberDuration/ActiveProbes 采集口径与告警用法 |
+
+## 第八批独有发现
+23. **anonymous authenticator 必须用 `union.NewFailOnError`**：注释明说「认证链返回错误时要返回错误，不能把坏 bearer token / 无效用户名密码当成匿名放行」——普通 `union.New` 会把错误吞成「未认证→试下一个」，这里必须区分「没凭据」和「凭据无效」。
+24. **HTTP 探针的超时是 client 级**：每次 Probe 新建 `&http.Client{Timeout: timeout}`，覆盖连接+发请求+读响应全程（不是单阶段）；TCP 探针只建连不发包，连上即成功——两者对 `timeoutSeconds` 的语义完全不同。
 
 ## 第七批（按未填缺口数排序）
 | 篇目 | 缺口 | 修的真实错误/补的机制 |
