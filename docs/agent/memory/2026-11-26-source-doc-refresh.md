@@ -79,7 +79,18 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。五批共 **14 篇**，各一 commit，共修 **18 处真实语义错误/遗漏 + 补 24 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。六批共 **16 篇**，各一 commit，共修 **20 处真实语义错误/遗漏 + 补 30 处机制**。
+
+## 第六批（按未填缺口数排序）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| kubelet同步循环与PLEG | 5→3 | §4.5 podSyncStatus 8 个 Is* 谓词 + 终止三阶段；§5.4 housekeeping 四个独立 GC/eviction 周期线程 |
+| job与cronjob周期调度 | 5→2 | §5.3 backoff 指数翻倍(failuresCount-1 次)+封顶；§5.4 Indexed completion index 分配；§5.5 Success Policy 判定 |
+
+## 第六批独有发现
+17. **Job backoff 翻倍次数是 failuresCount-1**：第 1 次失败用 defaultBackoff（不翻倍），第 2 次翻 1 次……封顶 maxBackoff 后不再增长；剩余时间 = 退避总长 − 距上次失败已过时间（每轮 sync 重算）。
+18. **Indexed Job 按「最小未占用 index」补建**：`firstPendingIndexes` 跳过 succeeded/active/terminating 整段区间，失败的 index 会被重新分配——保证每个 index 恰好一个 Pod。
+19. **podWorker 终止是三阶段状态机**：IsTerminationRequested → IsTerminationStarted → IsTerminated，中间态插入 SyncTerminatingPod（preStop/优雅宽限），不能一步到位。
 
 ## 第五批（按「未填缺口数」排序，非 thinness）
 改用新排序信号：`grep -c '未深挖|未逐行读'` 找缺口最多的篇目，直接填真实缺口（比按行数挑更准）。
