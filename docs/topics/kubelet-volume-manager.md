@@ -246,6 +246,35 @@ Pod 调度到节点 → kubelet SyncPod → WaitForAttachAndMount (volume_manage
 
 ---
 
+## 6.5 operationexecutor 的并发去重（`pendingOperations`，补缺口）
+
+四个卷操作（Attach/Detach/Mount/Unmount）**不是**直接调卷插件，而是全部经 `oe.pendingOperations.Run(...)`（`operation_executor.go`，字段 `:751`）——这是并发去重的核心：
+
+- 底层是 `nestedpendingoperations.NewNestedPendingOperations`（`:159`），按**三级键** `(volumeName, podName, nodeName)` 判重。
+- `IsOperationPending+0`（`:758`）：同 volume+pod+node 的操作已在跑 → 返回 true，后到的调用**等待而非重复下发**。
+- `IsOperationSafeToRetry+0`（`:770`）：判断能否安全重试（避免前一个还在跑就重入）。
+- **Attach 的键按是否允许多挂载而不同**（`AttachVolume+0` 内 `:776~786`）：
+  ```text
+  IsMultiAttachAllowed(volumeSpec) → Run(volumeName, "", nodeName)   ← 只按 volume+node 去重
+  否则（RWO）                      → Run(volumeName, "", "")          ← 连 nodeName 也不带
+  ```
+  **为什么**：RWO 卷同一时刻只能挂一个节点，键里带 nodeName 会允许「同时尝试挂到 A 和 B」；不带 nodeName 才能把 RWO 的跨节点重复 attach 也挡住。可多挂载（RWX）的卷才按节点分开去重。
+- 这套机制保证 reconcile 反复触发时，同一卷操作不会并发打两次（否则 attach/detach 竞态会损坏挂载状态）。
+
+## 6.6 SELinux 卷指标（补缺口）
+
+SELinux 卷上下文相关指标在 `cache/desired_state_of_world_selinux_metrics.go`，共 **6 个 Counter**（三组 error/warning 配对）：
+
+| 指标 | 含义 |
+|---|---|
+| `volume_manager_selinux_container_errors_total` | kubelet 算不出某容器的 SELinux context → Pod 起不来并重试（Help 注明：值可能大于实际容器数） |
+| `volume_manager_selinux_container_warnings_total` | 同上但**当前被忽略**；当 `SELinuxMountReadWriteOncePod` 扩展到所有访问模式后会变成真 error |
+| `volume_manager_selinux_pod_context_mismatch_errors_total` | 同一 Pod 的多个容器对同一卷声明了**不同** SELinux context → 起不来 |
+| `volume_manager_selinux_pod_context_mismatch_warnings_total` | 同上但暂为 warning |
+| `volume_manager_selinux_volume_context_mismatch_errors_total` | Pod 要的 SELinux context 与**已挂载卷**的 context 不一致 → 起不来 |
+
+**共同点（Help 反复强调）**：error 类指标对应的 Pod 都会「起不来并持续重试」，所以**指标值可能超过实际的容器/Pod 数**（同一个 Pod 反复重试会累加），不能拿它当「失败容器数」读。
+
 ## 7. 验证与边界
 
 ### 7.1 代码回核（当前工作区 HEAD `95f66635edf`）
@@ -270,10 +299,10 @@ Pod 调度到节点 → kubelet SyncPod → WaitForAttachAndMount (volume_manage
 |---|---|---|
 | reconcile 真实分支 | 旧版描述已过时 | **已补**（§4.1：`readyToUnmount` 门控、孤儿清理、节点状态回填） |
 | reconstruct 重启重建 | 未深挖 | **已补**（§4.1 定位 + §5 时序；逐行重建逻辑未展开） |
-| operationexecutor 状态机 | 未深挖 | 部分——四个操作锚点已定位；并发去重内部未逐行读 |
+| operationexecutor 并发去重 | **已补**（§6.5） | pendingOperations 按 (volume,pod,node) 三级键判重；RWO attach 不带 nodeName 才能挡跨节点重复 attach |
 | 卷插件接口（CSI/in-tree） | 未深挖 | 未展开，见 [20-CSI存储插件](../sourceReader/20-CSI存储插件.md) |
 | 卷扩容内部 | 未深挖 | 锚点已定位（`rc.expandVolume+0`），插件侧扩容未读 |
-| SELinux 卷指标 | 未深挖 | 未读 |
+| SELinux 卷指标 | **已补**（§6.6） | 6 个 Counter（container/pod-mismatch/volume-mismatch 三组 error+warning）；error 值会因重试累加、大于实际数 |
 
 ### 7.4 修改联动
 
