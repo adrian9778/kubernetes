@@ -136,12 +136,47 @@ kubectl api-resources
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| aggregated discovery 缓存 | 未深挖 | ETag/peer 缓存（peer_aggregated_handler.go）细节未展开 |
+| aggregated discovery ETag 缓存 | **已补**（§6.4） | cache.Load 未命中才重算；ETag 只对 JSON 做 SHA（不同 Accept 同 etag），靠 Vary: Accept 防串缓存；出错 etag 置空串降级 |
 | OpenAPI schema 合并 | 未深挖 | 多 API group 的 schema 合并（builder/merge.go）未读 |
-| storageversionhash | 未深挖 | storage version hash 计算未展开 |
+| storageversionhash | **已补**（§6.5） | sha256(group/version/kind) 取前 8 字节 base64；碰撞估算 2.7e-12；代码标注非稳定契约 |
 | CRD OpenAPI 发布 | 未深挖 | apiextensions openapi controller 的发布循环未读 |
 
-### 6.4 修改联动
+### 6.4 aggregated discovery 的 ETag 缓存（补缺口）
+
+聚合发现文档（`/apis` 一次性返回所有 group）用 **ETag + 缓存**避免每次重算（`pkg/endpoints/discovery/aggregated/handler.go`）：
+
+```text
+getAggregatedGroupsLocked()
+├── cache.Load() 命中 → 直接返回 cachedGroupList（不重算）
+└── 未命中：
+     ├── response = calculateAPIGroupsLocked()    现算 APIGroupDiscoveryList
+     ├── etag = calculateETag(response)           出错则 etag=""（降级，不阻塞）
+     ├── cached = {cachedResponse, cachedResponseETag}
+     └── cache.Store(cached)
+```
+
+**ETag 的两个必保持语义（`type cachedGroupList` 注释）：**
+1. **ETag 只对 JSON 对象做 SHA 哈希**——同一 discovery 文档用不同 `Accept` 编码（protobuf/json）会得到**相同的 etag**。
+2. **这不会导致串缓存**，因为 `Accept` 在 `Vary` 响应头里。按 RFC7231，客户端只能缓存「响应-etag 对当 Vary 头匹配」——所以 protobuf/json 尽管同 etag，不会被当成同一份响应缓存。
+- **降级行为**：`calculateETag` 出错时 etag 置空串，缓存照建、只是客户端拿不到协商用的 etag。
+
+### 6.5 storageversionhash 的计算（补缺口）
+
+每个 APIResource 的 `storageVersionHash` 字段由 `StorageVersionHash+0`（`pkg/endpoints/discovery/storageversionhash.go`）算：
+
+```text
+StorageVersionHash(group, version, kind)
+├── gvk = group + "/" + version + "/" + kind
+├── bytes = sha256.Sum256([]byte(gvk))
+└── return base64.StdEncoding.EncodeToString(bytes[:8])   ← 只取前 8 字节
+```
+
+- **输入只有 `<group>/<version>/<kind>` 三元组**——不含字段/spec，所以同一 GVK 的 hash 稳定（跨重启、跨版本不变，除非 GVK 改名）。
+- **只取 sha256 前 8 字节再 base64**——注释给生日问题估算：`P(N,X) ≈ 1-e^(-(N²)/2^(8X+1))`，N=10000 kind、X=8 字节时碰撞 ≈ `2.7e-12`，够低。
+- **用途**：客户端（HPA、webhook 等）判断两个 APIResource 是否同一存储对象类型，不必依赖可变的 group/version 字符串。
+- **WARNING（代码注释原文）**：`this function is subject to change. Clients shouldn't depend on this function.`——内部辅助，非稳定契约。
+
+### 6.6 修改联动
 
 - 改 discovery 层级 → `rootAPIsHandler`/`APIGroupHandler`/`APIVersionHandler`，同步本文 §2。
 - 改聚合 discovery → `resourceDiscoveryManager`，同步 §2.4。
