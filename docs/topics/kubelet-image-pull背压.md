@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kubelet **镜像拉取与背压**讲透：`EnsureImageExists` 拉取决策、pull backoff（指数退避）、QPS 节流（throttleImagePulling）、并行/串行 puller、镜像 GC。
 >
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `m.EnsureImageExists+0`。
 >
@@ -46,11 +46,36 @@
 - 事件：`Pulling`/`Pulled`/`Failed`/`BackOffPullImage`。
 - 节点镜像数/磁盘占用。
 
+### 1.3 一次真实操作示例
+
+场景：新 Pod 用私有镜像 `registry.corp/app:v2`，节点上没有，`imagePullSecrets` 配了凭据。
+
+| 步 | 动作 | 可见结果 |
+|---|---|---|
+| 1 | `SyncPod → EnsureImageExists` | `imagePullPrecheck` 校验镜像名/pullPolicy |
+| 2 | pullPolicy=IfNotPresent，本地无 | 进入 `pullImage` |
+| 3 | `backOffKey = podUID_image`，查 backoff | 不在退避中 → 放行 |
+| 4 | `makeLookupPullCredentialsFunc` 解析 imagePullSecrets | 拿到 registry 凭据 |
+| 5 | 经 `throttleImagePulling` 限速后调 CRI pull | 发 `Pulling` 事件 |
+| 6 | 拉取成功 | 发 `Pulled` 事件，镜像进本地 |
+| 7 | 若第 5 步失败（如 401） | `evalCRIPullErr` 分类 → `Failed` 事件；记入 backoff |
+| 8 | 下个 sync 周期同 Pod 同镜像再拉 | 仍在退避中 → 跳过 + `BackOffPullImage` 事件 |
+
+### 1.4 异常与边界
+
+| 场景 | 行为 |
+|---|---|
+| 镜像不存在 / 401 / 403 | `evalCRIPullErr` 落到 fallback → `ErrImagePull`，message 透传 CRI 原文 |
+| registry 整体不可用 | 命中 `ErrRegistryUnavailable` 前缀 → 专用错误类型（可被 upstream 判定重试策略） |
+| 签名校验失败 | 命中 `ErrSignatureValidationFailed` 前缀 → 专用错误 |
+| 并发拉取超限 | parallel puller 的 token channel 满 → 排队等待 |
+| 磁盘满 | image GC 触发清理；GC 不到空间则拉取失败 |
+
 ---
 
 ## 2. 开发视角：imageManager 骨架
 
-### 2.1 `NewImageManager`（image_manager.go `NewImageManager+0`，:81）
+### 2.1 `NewImageManager`（image_manager.go `NewImageManager+0`）
 
 ```text
 NewImageManager(...)
@@ -60,7 +85,7 @@ NewImageManager(...)
 └── serialized（串行/并行 puller 选择）                              (:87/:95)
 ```
 
-### 2.2 QPS 节流（`pkg/kubelet/images/helpers.go` · `throttleImagePulling` +0，:32）
+### 2.2 QPS 节流（`pkg/kubelet/images/helpers.go` · `throttleImagePulling+0`）
 
 `throttleImagePulling(imageService, qps, burst)`：用 rate limiter 包装 ImageService，限制拉取 QPS/burst——**避免并发拉取打爆仓库**。
 
@@ -68,7 +93,7 @@ NewImageManager(...)
 
 ## 3. 开发视角：拉取决策（`EnsureImageExists`）
 
-### 3.1 `EnsureImageExists`（image_manager.go `m.EnsureImageExists+0`，:181）
+### 3.1 `EnsureImageExists`（image_manager.go `m.EnsureImageExists+0`）
 
 ```text
 EnsureImageExists(ctx, objRef, pod, image, pullSecrets, ...)   m.EnsureImageExists+0
@@ -98,11 +123,11 @@ EnsureImageExists(ctx, objRef, pod, image, pullSecrets, ...)   m.EnsureImageExis
 
 ## 4. 开发视角：parallel vs serial puller（puller.go）
 
-### 4.1 parallel puller（`parallelImagePuller+0`，:46）
+### 4.1 parallel puller（`parallelImagePuller+0`）
 
 `newParallelImagePuller+0`（:51，maxParallelImagePulls 控制并发）→ `pullImage+0`（:58）：多个 Pod 的镜像**并行拉取**（受 maxParallelImagePulls 限制），适合多容器 Pod 加速启动。
 
-### 4.2 serial puller（`serialImagePuller+0`，:97）
+### 4.2 serial puller（`serialImagePuller+0`）
 
 `newSerialImagePuller+0`（:102）→ `pullImage+0`（:118）：sandbox 的镜像**串行拉取**（一次一个），避免并发拉取打爆资源。
 
@@ -114,7 +139,7 @@ EnsureImageExists(ctx, objRef, pod, image, pullSecrets, ...)   m.EnsureImageExis
 
 ## 5. 开发视角：镜像 GC（image_gc_manager.go）
 
-### 5.1 `NewImageGCManager`（image_gc_manager.go `NewImageGCManager+0`，:192）
+### 5.1 `NewImageGCManager`（image_gc_manager.go `NewImageGCManager+0`）
 
 构造 image GC manager（按磁盘水位策略清理未使用镜像）。
 
@@ -130,13 +155,13 @@ EnsureImageExists(ctx, objRef, pod, image, pullSecrets, ...)   m.EnsureImageExis
 ## 6. 全链路时序（Pod 镜像拉取）
 
 ```text
-SyncPod → startContainer → imagePuller.EnsureImageExists (image_manager.go:181)
+SyncPod → startContainer → imagePuller.EnsureImageExists (EnsureImageExists)
 ├── imagePullPrecheck (:120) 前置检查
 ├── pullPolicy 判定（Always/IfNotPresent/Never）
 ├── pullImage (:335)
 │    ├── backOffKey = podUID_image (:354)
 │    ├── backOff 退避中 → 跳过 + BackOffPullImage 事件 (:355)
-│    └── 实际拉取（经 throttleImagePulling 限速，pkg/kubelet/images/helpers.go:32）
+│    └── 实际拉取（经 throttleImagePulling 限速，`pkg/kubelet/images/helpers.go` · `throttleImagePulling+0`）
 │         └── parallel/serial puller 并发控制 (puller.go)
 └── evalCRIPullErr (:402) 解析错误
      └── 镜像就绪 → 创建容器
@@ -145,42 +170,84 @@ SyncPod → startContainer → imagePuller.EnsureImageExists (image_manager.go:1
 
 ---
 
-## 7. 关键保证汇总
+## 7. 凭据解析、CRI 错误分类与并发度默认值（补旧版缺口）
+
+### 7.1 凭据解析（`m.makeLookupPullCredentialsFunc+0`）
+
+Pod 的 `imagePullSecrets` 不是直接用，而是经此函数包成一个**惰性凭据查找器**：
+- 绑定 image + pod + pullSecrets + podSandboxConfig，返回 `func() ([]credentialprovider.TrackedAuthConfig, error)`。
+- **惰性**：真正要拉的时候才解析 Secret（避免每次 sync 都解一遍）；`TrackedAuthConfig` 记录凭据来源，便于审计/日志脱敏。
+- pullImage 拿到这个闭包后在拉取前调用它取凭据，传给 CRI。
+
+### 7.2 CRI 拉取错误分类（`evalCRIPullErr+0`）
+
+gRPC 远程错误**不能用 `errors.Is`**（`evalCRIPullErr+0` 注释，见 grpc-go#3616），所以只能**按错误 message 前缀匹配**：
+
+| 前缀 | 返回错误类型 | 含义 |
+|---|---|---|
+| `ErrRegistryUnavailable` | `crierrors.ErrRegistryUnavailable` | registry 整体不可达（网络/宕机），upstream 可据此重试 |
+| `ErrSignatureValidationFailed` | `crierrors.ErrSignatureValidationFailed` | 镜像签名校验失败 |
+| 其它（401/403/manifest 未知/磁盘等） | `ErrImagePull`（fallback） | message 透传 CRI 原文，类型上不细分 |
+
+**为什么要分类**：`ErrRegistryUnavailable` 这类「临时性」错误可让 Pod 保持 `Pending` 等重试；而认证失败这类「永久性」错误重试无意义——错误类型是 kubelet 事件与 Pod condition 的依据。
+
+### 7.3 maxParallelImagePulls 默认值与 SerializeImagePulls 联动（`defaults.go`，补缺口）
+
+```text
+NewImageManager(..., maxParallelImagePulls *int32, serialized bool)
+├── serialized ? newSerialImagePuller : newParallelImagePuller(imageService, maxParallelImagePulls)
+└── newParallelImagePuller(newParallelImagePuller):
+      maxParallelImagePulls == nil || < 1  → tokens = nil（无并发上限,退化为不限制）
+      否则                                  → tokens = make(chan struct{}, maxParallelImagePulls)
+```
+
+**`SerializeImagePulls` 与 `MaxParallelImagePulls` 的默认联动**（`pkg/kubelet/apis/config/v1beta1/defaults.go` · SetDefaults_KubeletConfiguration）：
+- 用户**没显式设** `SerializeImagePulls` 时：
+  - `MaxParallelImagePulls == nil || < 2` → `SerializeImagePulls = true`（串行）。
+  - `MaxParallelImagePulls >= 2` → `SerializeImagePulls = false`（并行）。
+- **意图**：让用户只设一个配置就能得到合理行为——设了 `MaxParallelImagePulls≥2` 就自动并行，否则串行。两者都显式设时以用户值为准。
+- parallel puller 拉取前 `pip.tokens <- struct{}{}` 占一个 token（`pip.pullImage+0` 内），用 channel 容量做并发闸门。
+
+## 8. 关键保证汇总
 
 | 保证 | 锚点 | 为什么必须保持 |
 |---|---|---|
 | QPS 节流 | `pkg/kubelet/images/helpers.go` · `throttleImagePulling`（:32） | 并发拉取不打爆镜像仓库 |
 | pull backoff | `m.pullImage+20`（flowcontrol.Backoff） | 失败不快速连续重试 |
-| 并发控制 | parallel/serial puller（puller.go:46/:97） | 控制拉取并发度 |
-| 磁盘保护 | `GarbageCollect+0`（image_gc_manager.go:349） | 镜像不撑满节点磁盘 |
+| 并发控制 | parallel/serial puller | 控制拉取并发度 |
+| 磁盘保护 | `GarbageCollect+0` | 镜像不撑满节点磁盘 |
 
 ---
 
-## 7. 验证与边界
+## 9. 验证与边界
 
-### 7.1 代码回核
+### 8.1 代码回核
 
-本专题所有「符号+偏移」均在 adrian `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26）上复核：
-- image_manager.go：`NewImageManager+0`（:81）、`throttleImagePulling`（NewImageManager+23/:104，helpers.go:32）、`m.EnsureImageExists+0`（:181）、`m.imagePullPrecheck+0`（:120）、`m.imageNotPresentOnNeverPolicyError+0`（:173）、`m.pullImage`（:335）、backOff（:62/:354/:355）、`m.evalCRIPullErr+0`（:402）
+本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核：
+- `image_manager.go`：`NewImageManager+0`、`m.EnsureImageExists+0`、`m.imagePullPrecheck+0`、`m.imageNotPresentOnNeverPolicyError+0`、`m.pullImage+0`（backOff 判定在其体内）、`m.makeLookupPullCredentialsFunc+0`（凭据惰性解析）、`evalCRIPullErr+0`（CRI 错误分类）
+- `pkg/kubelet/images/helpers.go`：`throttleImagePulling+0`（QPS 节流包装）
+- `puller.go`：`parallelImagePuller+0`、`newParallelImagePuller+0`、`serialImagePuller+0`、`newSerialImagePuller+0`、`pip.pullImage+0`（token 闸门）
+- `image_gc_manager.go`：`NewImageGCManager+0`、`detectImages+0`、`GarbageCollect+0`
+- `pkg/kubelet/apis/config/v1beta1/defaults.go`：`SetDefaults_KubeletConfiguration`（SerializeImagePulls/MaxParallelImagePulls 联动）
 - puller.go：`parallelImagePuller+0`（:46）、`newParallelImagePuller+0`（:51）、`serialImagePuller+0`（:97）、`newSerialImagePuller+0`（:102）
 - image_gc_manager.go：`NewImageGCManager+0`（:192）、`detectImages+0`（:244）、`GarbageCollect+0`（:349）
 
 **基准漂移核对（88939239381 → 6bf0bfd）：** 漂移区间内 kubelet 镜像相关代码仅 `pkg/kubelet/container/helpers.go` 变更（+6 行），内容是 `RuntimeHelper` 接口新增 `PodSwapStats`、`CleanContainerSubPaths` 两个方法，与镜像拉取决策、pull backoff、QPS 节流、parallel/serial puller、image GC 语义均无关。`image_manager.go`、`image_gc_manager.go`、`puller.go`、`pkg/kubelet/images/helpers.go` 四个文件零改动，故本文所有镜像拉取与背压锚点与语义维持原样，无需改写；本次仅更新头部基准并消除 `helpers.go` 裸文件名的跨包歧义（`throttleImagePulling` 实际定义在 `pkg/kubelet/images/helpers.go`）。
 
-### 7.2 生产实测
+### 8.2 生产实测
 
 **未实测** `[待运行验证]`。QPS 节流实际限速、pull backoff 退避间隔、GC 触发水位均为代码推断，未在真实节点压测观测。
 
-### 7.3 已知缺口
+### 8.3 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| credential 解析 | 未深挖 | `makeLookupPullCredentialsFunc`（:302）/imagePullSecrets 细节未读 |
-| evalCRIPullErr | 未深挖 | CRI 拉取错误分类（不存在/认证/限流）未逐行读 |
+| credential 解析 | **已补**（§6.1） | makeLookupPullCredentialsFunc 惰性闭包 + TrackedAuthConfig 审计 |
+| evalCRIPullErr | **已补**（§6.2） | gRPC 错误不能 errors.Is → 按 message 前缀分类；三类 + fallback |
 | pullmanager checkpoint | 未深挖 | 拉取记录持久化格式未读 |
-| maxParallelImagePulls | 未深挖 | 并发度默认值与调优未展开 |
+| maxParallelImagePulls | **已补**（§6.3） | 默认 nil/<1→无上限；与 SerializeImagePulls 默认联动（≥2 才并行） |
 
-### 7.4 修改联动
+### 8.4 修改联动
 
 - 改背压 → `m.pullImage`/`backOff`，同步本文 §3.2。
 - 改 QPS 节流 → `throttleImagePulling`，同步 §2.2。
