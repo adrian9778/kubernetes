@@ -201,7 +201,7 @@ cycleProvider != nil
 过滤阶段的并行不是无界 goroutine，而是 `Parallelizer`（`pkg/scheduler/framework/parallelize/parallelism.go`）：
 
 ```text
-DefaultParallelism = 16                          parallelism.go:28
+DefaultParallelism = 16                          parallelism.go · Const:DefaultParallelism
 Until(ctx, pieces, doWorkPiece, operation)       Parallelizer.Until+0
 ├── chunkSize = chunkSizeFor(pieces, parallelism)
 │     = max(1, min(√n, n/parallelism + 1))       ← 兼顾 CPU 利用率与分块开销
@@ -232,6 +232,48 @@ Pop()                                            heap.Pop → 取最高分节点
 
 **订正**：本篇早先记的「平局用 `Randomizer`（`rand.Int`）打破」不够准确——当前代码是**堆比较器里直接比 `Randomizer` 字段**（`nodeScoreHeap.Less+0`：`TotalScore` 相等则比 `h[i].Randomizer > h[j].Randomizer`）。`Randomizer` 是打分阶段预先算好挂在每个 `NodePluginScores` 上的值，建堆时只是取用，不是 `Pop` 时再掷骰子。
 - `UnorderedList+0`：返回堆内原始顺序（非按分排序）的拷贝，注释提醒**只拷外层切片**、内层 `Scores` 仍与堆共享，调用方不得改。
+
+### 3.8 RankNodes 扩展点（PodGroup 调度周期，补缺口）
+
+PodGroup/gang 调度周期下，节点不是直接进 Filter/Score，而是先经 **RankNodes 重排**。`f.RunRankNodesPlugins+0`（`pkg/scheduler/framework/runtime/framework.go`）：
+
+```text
+RunRankNodesPlugins(ctx, state, pod, nodes)
+├── 记 FrameworkExtensionPointDuration{label=RankNodes}
+├── for pl in rankNodesPlugins:
+│     rankedNodes, plStatus = runRankNodesPlugin(pl, state, pod, nodes)
+│     ├── plStatus.IsSkip()    → continue（此插件跳过，试下一个）
+│     ├── plStatus.IsSuccess() → return rankedNodes, nil   ← 第一个成功的即采用
+│     ├── plStatus.IsError()  → return error（包 AsStatus + WithPlugin）
+│     └── 其它 code           → return "unexpected status code" 错误
+└── 全部插件都没成功 → return nil, nil
+```
+
+- **关键语义：第一个返回 Success 的 RankNodes 插件胜出**（`:1093` `return rankedNodes, nil`），不是把多个插件结果合并——这与 Score 扩展点（加权求和）完全不同。
+- 每个 RankNodes 插件返回 `[]framework.NodeWithRank`（带 Rank 的节点列表），后续 `findNodesThatPassFilters` 的 `RunRankNodesPlugins` 重排 + `allowRankNodes` 分支用的就是它。
+- `runRankNodesPlugin+0`：按 `ShouldRecordPluginMetrics()` 决定是否记 per-plugin duration 指标。
+
+### 3.9 HTTP extender 的打分合并（补缺口）
+
+extender（HTTP 外部调度扩展）的分数在 `prioritizeNodes+0`（`pkg/scheduler/schedule_one.go`）里**并发收集、加权缩放后并入**：
+
+```text
+for i in extenders:
+    if !extenders[i].IsInterested(pod) → continue        ← 不关心此 Pod 的 extender 跳过
+    go func(extIndex):                                   ← 每个 extender 一个 goroutine
+        prioritizedList, weight, err = extenders[extIndex].Prioritize(pod, nodes)
+        err != nil → V(5) 日志 + return                  ← extender 出错被忽略，不阻塞
+        mu.Lock():
+            for each {Host, Score} in prioritizedList:
+                finalscore = score * weight * (MaxNodeScore / MaxExtenderPriority)   ← 缩放
+                nodesScores[node].Score += finalscore          ← 累加进插件总分
+```
+
+**三个必保持的语义：**
+1. **缩放对齐量纲**：extender 的优先级范围是 `MaxExtenderPriority`（与调度器内部 `MaxNodeScore=100` 不同），所以要乘 `MaxNodeScore/MaxExtenderPriority` 折算——否则 extender 一票会不成比例地压过/被压过所有插件。
+2. **extender 出错可忽略**（`:727` 注释）：某个 extender 挂了就让 k8s/其它 extender 决定优先级，不因此让调度失败——fail-open。
+3. **并发 + mutex 合并**：每个 extender 一个 goroutine（记 `PrioritizingExtender` goroutine 指标），结果用 `mu` 串行化写回 `nodesScores`。
+- extender 分数最终与插件分数**加在一起**（`:643` 注释：all scores finally combined/added）→ 进 `NewSortedScoredNodes` 建堆选最高分（§3.7）。
 
 ## 4. 扩展点接口（插件怎么写）
 
@@ -295,11 +337,11 @@ SchedulePod (algorithm.go)
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| 各默认插件实现 | 未深挖 | NodeResourcesFit/NodeAffinity/InterPodAffinity 等具体 Filter/Score 插件的打分公式未逐行读 |
+| 各默认插件实现 | 部分（本篇讲框架层，插件公式不展开） | NodeResourcesFit/NodeAffinity/InterPodAffinity 的 Filter/Score 公式属插件层，见 pkg/scheduler/framework/plugins/ |
 | parallelize 并行度 | **已补**（§3.6） | DefaultParallelism=16；chunkSize=max(1,min(√n,n/parallelism+1))；workers=min(chunks,parallelism) |
-| extender 打分 | 未深挖 | HTTP extender 的分数合并未读 |
+| extender 打分 | **已补**（§3.9） | 并发 goroutine + mutex 合并；finalscore=score×weight×(MaxNodeScore/MaxExtenderPriority) 缩放；出错 fail-open |
 | 选节点排序 | **已补+订正**（§3.7） | TotalScore 最大堆 O(n) 建堆；平局比 Randomizer 字段（非 Pop 时 rand.Int） |
-| RankNodes 扩展点 | 未深挖 | PodGroup 调度周期下 `runtime/framework.go` · `f.RunRankNodesPlugins+0`重排节点逻辑未展开 |
+| RankNodes 扩展点 | **已补**（§3.8） | 第一个返回 Success 的插件胜出（非加权合并），返回 []NodeWithRank |
 | SignPlugin / 批处理 | 未深挖 | 各扩展点接口现要求 co-implement `SignPlugin`（staging `interface.go`:799）以启用 `OpportunisticBatch` 缓存复用，见 §3.4 |
 
 ### 6.4 修改联动
