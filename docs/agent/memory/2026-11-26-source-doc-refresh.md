@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十五批共 **35 次 deepening commit，覆盖 29 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十七批共 **44 次 deepening commit，覆盖 34 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
 
 ## 第十二批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
@@ -107,6 +107,24 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 | CRD-conversion-webhook | 2→0 | ConversionReview 版本协商（按 CRD 声明顺序取第一个支持版本）；field label 转换（metadata.name 恒可用，其余须 selectableFields 声明） |
 | daemonset控制器 | 1→0 | §7.3.1 OnDelete 是空分支（靠手动删除+manage 对账用新模板重建），仍受 expectations 门控 |
 | kubelet探针机制 | 6→4 | §3.3 container-bound worker 生命周期四函数（startup 门控/去重防覆盖/交棒/槽位保护）；顺带修章节编号断裂 |
+
+## 第十六~十七批（按未填缺口数排序，扫尾）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| kubelet-image-pull背压 | 1→0 | pullmanager 拉取记录持久化（pulling/pulled 两目录 + intent/pulled 两类记录 + 版本迁移） |
+| garbage-collector依赖图 | 1→0 | 动态资源 CRD GC（周期 discovery 对账 + restMapper.Reset + syncMonitors 差量增删监视器） |
+| apiserver-discovery与OpenAPI | 2→0 | OpenAPI schema 合并（MergeSpecs 内置优先）；CRD OpenAPI 发布循环（Established 门槛 + ETag 去重） |
+| kubelet-volume-manager | 3→2 | 卷扩容触发路径（FsResizeRequiredError 才触发，走 pendingOperations 去重） |
+| kubelet同步循环与PLEG | 2→0 | EventedPLEG（快路径 hint 不改缓存）；statusManager 批处理（容量=1 channel 节流） |
+| 优先级与公平性流控 | 2→0 | 席位借还（EMA 平滑 0.977 + [minCurrentCL,maxCL] 区间）；FlowSchema status server-side apply 冲突退避 |
+| api-server | 2→1 | RBAC 决策（**订正：聚合由 clusterroleaggregation controller 做非 authorizer**） |
+| kubelet探针机制 | 6→3 | container-bound worker 生命周期四函数；container-bound vs pod 级 UpdatePodStatus 行为边界 |
+
+## 第十六~十七批独有发现
+45. **RBAC 聚合不在 authorizer 侧**：ClusterRoleAggregationController.syncClusterRole 按 ClusterRoleSelectors 收集源 ClusterRole 的 PolicyRule、去重（ruleExists）后 server-side apply 回被聚合角色；clusterrole/strategy.go 只校验 label selector 合法性不做聚合——「校验在 registry、聚合在 controller」。
+46. **pod 级与 container-bound 探针路径的行为边界**：无探针容器 pod 级**恒 Ready=true**（container-bound 取决于 isContainerReady 语义）；被移除容器 pod 级显式判 Ready=false；init 容器仅 container-bound 单独处理。
+47. **GC 动态资源靠周期 discovery 对账**：每轮 restMapper.Reset() + syncMonitors 差量增删监视器——CRD 建立即被 GC、删除则停 monitor；cache sync 超时不致命。
+48. **APF 席位借还用 EMA 平滑防抖**：smoothed=max(envelope, 0.977*smoothed+0.023*envelope)，按 [minCurrentCL,maxCL] 区间分配；Exempt 优先级不参与借用。
 
 ## 第十五批独有发现
 40. **OnDelete DaemonSet 的 `case OnDelete` 是空分支**：不做主动替换，靠「手动删 Pod → manage 对账发现节点缺 Pod → syncNodes 用新模板重建」实现「删一个更一个」；但仍受 expectations 门控、仍跑 cleanupHistory。
