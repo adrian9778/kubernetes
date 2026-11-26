@@ -427,7 +427,7 @@ flowchart TD
 | HTTP/TCP/exec/gRPC 探测器内部实现 | **已补**（§3.4） | HTTP 每次新建 client.Timeout=timeout+h2c 变体；TCP 只建连不发包；exec/gRPC 超时在 CRI 侧 |
 | `ContainerScopedProbes` gate 默认值与成熟度 | `[源码未确认]` | 已确认 gate 名与装配点（`newProbeManager`），但未核对该 gate 当前 default/off 状态与版本说明，见未决项 |
 | container-bound 路径的 `startProbesLocked`/`ensureWorkerLocked`/`onStartupSucceeded`/`onWorkerExit` 内部 | 未深挖 | 已确认定义行与职责（worker 建/停、startup 交棒、退出回收），函数体未逐行展开 |
-| container-bound 与 pod 级路径的行为差异边界 | 未深挖 | 两路径对 `UpdatePodStatus` 的实现不同（container-bound 直接读缓存，pod 级走继承纠偏），完整等价性未逐分支比对 |
+| container-bound 与 pod 级路径行为边界 | **已补**（§3.6） | 两路径对 `UpdatePodStatus` 的实现不同（container-bound 直接读缓存，pod 级走继承纠偏），完整等价性未逐分支比对 |
 | 探针指标 | **已补**（§3.5） | ProberResults Counter/ProberDuration Histogram 按 result 分档；告警看增速非绝对值 |
 | 生产探针观测 | `[待运行验证]` | 未在真实集群观测探针触发频率、kubelet 重启场景与容器重启 |
 | 优雅终止窗口的 readiness 时序 | `[待运行验证]` | 「readiness 在终止期继续」的可见效果未实测 |
@@ -528,3 +528,43 @@ onWorkerExit(w)
 **关联文档：** [09-kubelet同步循环](../sourceReader/09-kubelet同步循环.md)（syncLoop 消费探针结果）；[10-kubelet-CRI运行时](../sourceReader/10-kubelet-CRI运行时.md)（CRI gRPC 调用序列）。
 
 [总目录](../sourceReader/README.md)
+
+### 3.6 container-bound 与 pod 级路径的行为差异边界（补缺口）
+
+两条路径对 `UpdatePodStatus` 的实现不同，这是 `ContainerScopedProbes` gate 的核心行为差异：
+
+**pod 级路径（`prober_manager.go` · `manager.UpdatePodStatus+0`）**
+```text
+for i, c in podStatus.ContainerStatuses:
+├── started = isContainerStarted(pod, c)
+├── !started → continue
+├── container 已从 pod.Spec.Containers 移除 → Ready=false（正在被杀）
+├── c.State.Running == nil → Ready=false
+├── readinessManager.Get(containerID)==Success → Ready=true      ← 读缓存的探针结果
+├── 否则 getWorker(pod.UID,c.Name,readiness)：
+│     不存在 → Ready=true（没配 readinessProbe 就一直 ready）
+│     存在 → 往 manualTriggerCh 塞信号触发立即跑一次（非阻塞）
+└── ...
+```
+
+**container-bound 路径（`container_bound_manager.go` · `UpdatePodStatus+0`）**
+```text
+for i in podStatus.ContainerStatuses:
+├── started = isContainerStarted(containerStatus, containerSpec)  ← 直接读该 container 的缓存
+├── !started → Ready=false; continue
+└── Ready = isContainerReady(containerStatus, containerSpec)      ← 直接读缓存
+```
+
+**行为差异边界（订正旧版「直接读缓存 vs 继承纠偏」的模糊说法）：**
+
+| 维度 | pod 级路径 | container-bound 路径 |
+|---|---|---|
+| Ready 数据源 | `readinessManager.Get(containerID)` 结果 + **无探针则恒 ready** | `isContainerReady` 直接读该 container 的缓存结果 |
+| 被移除的容器 | **显式判** `!ContainsFunc(spec)` → Ready=false | 不单独判（container 换实例时走 `removeResults`） |
+| 无 readinessProbe | **恒 Ready=true** | 由 `isContainerReady` 内部语义决定 |
+| 探针未跑完时 | 往 `manualTriggerCh` 触发**立即跑一次** | 无此触发（worker 按周期跑） |
+| init 容器 | 同走 ContainerStatuses 循环 | **单独处理 InitContainerStatuses**（不可重启的 init 完成即 Ready） |
+
+**等价性边界**：两路径对「配了 readinessProbe 且已跑出结果」的常规容器行为一致；差异集中在**无探针容器**、**被移除容器**与 **init 容器**三类边界。
+
+### 3.7 修改联动
