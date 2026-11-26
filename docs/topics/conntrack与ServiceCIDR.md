@@ -2,15 +2,10 @@
 
 # conntrack 与 ServiceCIDR
 
-> **层级**：跨篇机制纵深专题——把 kube-proxy 的 **conntrack 清理**（陈旧连接跟踪项删除）与 **ServiceCIDR 处理**（service 网段变化响应）讲透。
->
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净，仅 `.codegraph/` 未跟踪，非文档范围），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
->
-> **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `CleanStaleEntries+0`。
->
-> **事实红线**：生产实测与代码推断分开标注；未实测项标 `[待运行验证]`。
->
-> **与主线篇的关系**：[16-kube-proxy网络代理](../sourceReader/16-kube-proxy网络代理.md) §conntrack 是浓缩版；本专题纵向展开 conntrack 清理算法与 ServiceCIDR 事件链。
+> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.4。全部「符号+偏移」在当前工作区复核。
+> **范围**：覆盖 kube-proxy 的 **conntrack 陈旧项清理**（`pkg/proxy/conntrack/`）、**ServiceCIDR 事件链**（节点侧 `pkg/proxy/config/` + 控制面 `pkg/controller/servicecidrs/`）、**conntrack sysctl 调整**（`sysctls.go`）。**不覆盖**规则生成（见 [kube-proxy规则生成](kube-proxy规则生成.md)）、kube-proxy 全貌（见 [16-kube-proxy网络代理](../sourceReader/16-kube-proxy网络代理.md)）。
+> **锚点记法**：函数内偏移以函数声明行为 `+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取。
+> **本篇勘误（最重要）**：旧版把 conntrack 清理描述成「endpoint 变化后删陈旧项」而**未提协议限制**。当前代码里这套清理**只处理 UDP**：service 侧跳过非 UDP（`cleanup.go` `CleanStaleEntries+41`），entry 侧再跳过非 UDP（`+101`）。TCP 靠 conntrack 自身超时，不走这条路径。
 
 ---
 
@@ -18,104 +13,201 @@
 
 ### 0.1 conntrack 清理解决什么问题
 
-kube-proxy 改写 Service 流量靠 conntrack（内核连接跟踪）。当 Service 的后端 endpoint 变化（缩容、删 Service），**旧的 conntrack 项可能指向已不存在的 Pod**，导致流量发往死 Pod。conntrack 清理负责删掉这些陈旧项。
+kube-proxy 改写 Service 流量靠 conntrack（内核连接跟踪，DNAT）。当 UDP Service 的后端 endpoint 缩容/被删，**旧 conntrack 项仍指向已消失的 Pod**；UDP 是无连接的，条目超时会随每个包刷新，于是流量被无限期发往死 Pod。这套清理扫描 conntrack 表，删掉「frontend 匹配、但 reply 方向不再是 serving endpoint」的 UDP 条目。
 
 ### 0.2 ServiceCIDR 解决什么问题
 
-Service ClusterIP 从 ServiceCIDR 网段分配。ServiceCIDR 对象（networking.k8s.io）声明这些网段，kube-proxy 监听其变化以更新路由/规则。
+Service ClusterIP 从 ServiceCIDR 网段分配。`ServiceCIDR` 对象（networking.k8s.io）声明这些网段；kube-proxy 用独立 informer 监听其变化。**iptables 与 ipvs 模式下 `OnServiceCIDRsChanged` 都是 no-op**，只有 nftables 模式真正使用网段。
 
-### 0.3 关键结论
+### 0.3 关键结论与边界
 
-1. **conntrack 清理按需触发**：endpoint 缩容/Service 删除后，`CleanStaleEntries` 删掉指向已消失 endpoint 的 conntrack 项。
-2. **三层流程**：ListEntries（列全部）→ MatchConntrackFlow（筛陈旧）→ DeleteEntries（删）。
-3. **flowFilter 去重**：`flowKey` 构造过滤键，避免重复删除。
-4. **ServiceCIDR 是独立 informer**：`ServiceCIDRConfig` 监听 ServiceCIDR 对象变化，回调 proxier。
-5. **iptables 模式 OnServiceCIDRsChanged 是 no-op**：iptables 规则按 Service 逐个生成，不依赖 ServiceCIDR 网段（ipvs 模式才用）。
+1. **只清 UDP**：service 侧按 `Protocol() != UDP` 跳过，entry 侧按 `Forward.Protocol != IPPROTO_UDP` 跳过。TCP 流量不经此路径。
+2. **四类 frontend 都覆盖**：ClusterIP、LoadBalancer VIP、ExternalIP（都进 `serviceIPEndpoints`），NodePort（进 `serviceNodePortEndpoints`）。
+3. **判定方向是 reply 源**：条目的 orig-dst 匹配 Service frontend，reply-src 不在该 frontend 的 serving endpoint 集合内 → 判为陈旧。
+4. **已删 Service 配 nil endpoint 集**：保证其所有 frontend 流量都判陈旧；且先处理已删 Service，避免 frontend IP 被活 service 复用时被覆盖。
+5. **NodePort 有安全护栏**：NodePort 按**目的端口**匹配，无 serving endpoint 时会误删同端口的非 kube-proxy 流量，故 `endpoints.Len()==0` 时跳过 NodePort 清理。
+6. **双栈**：`ipFamilyMap` 把 `IPv4Protocol/IPv6Protocol` 映射到 `AF_INET/AF_INET6`，v4/v6 各清各的。
+7. **三种代理模式都触发**：iptables、ipvs、nftables 的 `syncProxyRules` 末尾都调用 `conntrack.CleanStaleEntries`。
+8. **sysctls 独立成篇**：`SetSysctls` 按 `KubeProxyConntrackConfiguration` 调 max/hashsize/各协议超时。
 
 ---
 
-## 1. 生产视角：对外行为
+## 1. 生产视角
 
-### 1.1 conntrack 清理的可见结果
+### 1.1 参与者、真实入口与前置条件
 
-| 场景 | 行为 |
+- **真实入口**：不是人触发的命令，而是 kube-proxy 每次 `syncProxyRules` 的收尾动作。Service/EndpointSlice 变化 → proxier sync → 规则重建后顺带清理。
+- **前置条件**：
+  - 节点上 kube-proxy 以 iptables/ipvs/nftables 模式运行，且能读 conntrack 表（`ListEntries` 需要 netlink 权限）。
+  - 只对 **UDP** Service 生效；TCP Service 不在这条路径上。
+  - 需要拿到本次 sync 的 `DeletedServices`（区分「真删了」与「只是 endpoint 变了」）。
+
+### 1.2 生产主流程图
+
+```mermaid
+flowchart TD
+    A["Service/EndpointSlice 变化<br/>(缩容 · 删 Service)"] --> B["proxier.syncProxyRules<br/>重建转发规则"]
+    B --> C["conntrack.CleanStaleEntries<br/>(iptables/ipvs/nftables 都调)"]
+    C --> D{"Service 是 UDP?"}
+    D -->|否| E["跳过(TCP 靠自身超时)"]
+    D -->|是| F["构造 frontend -> serving endpoints 映射<br/>已删 Service 配 nil 集,先处理"]
+    F --> G["ct.ListEntries 列本 ipFamily 全部条目"]
+    G --> H{"entry 是 UDP?<br/>orig-dst 命中 frontend?<br/>reply-src 不是 serving endpoint?"}
+    H -->|是| I["加入待删 flows"]
+    H -->|否| J["跳过(活连接不动)"]
+    I --> K["ct.DeleteEntries 删陈旧项<br/>记 entriesDeleted + 指标"]
+    K --> L["后续 UDP 流量不再发往死 Pod"]
+```
+
+图下交代：
+
+- **前提**：kube-proxy 在跑、有 netlink 权限、Service 是 UDP。
+- **分支**：非 UDP → 跳过；entry 非 UDP → 跳过；命中 frontend 且 reply 非活 endpoint → 删。
+- **终点**：陈旧条目被删，指标累加。
+
+### 1.3 输入、处理、输出与接收方
+
+| 环节 | 触发者/接收者 | 前置条件 | 输入 | 实际处理 | 可见输出 |
+|---|---|---|---|---|---|
+| 触发 | proxier sync | 规则重建完成 | svcPortMap/endpointsMap/deletedServices | 调 `CleanStaleEntries` | — |
+| 列条目 | conntracker → 内核 | netlink 权限 | ipFamily | `ListEntries` | 全部 conntrack 项 |
+| 建映射 | CleanStaleEntries | UDP service | frontend IP/Port ↔ serving endpoints | 四类 frontend 建索引 | 两个映射表 |
+| 判陈旧 | CleanStaleEntries | UDP entry | orig-dst/reply-src | reply 不在集合 → 陈旧 | 待删 flows |
+| 删除 | conntracker → 内核 | — | flows | `DeleteEntries` | 删除数 + 指标 |
+
+### 1.4 主流程、业务分支与异常结果
+
+- **正常**：删 UDP 条目，记 `entriesDeleted`。
+- **Service 无 serving endpoint**：frontend 配空集 → 所有指向它 frontend 的 flow 判陈旧（`REJECT`/`reject` 规则管不到已建立的流，必须靠清理）。
+- **Service 无 endpoint 但有 NodePort**：跳过 NodePort 清理（避免误删同端口无关流量），只清 ClusterIP/VIP/ExternalIP。
+- **已删 Service**：配 nil endpoint 集，全部 frontend 流量判陈旧；先处理以免 frontend IP 被复用。
+- **`ListEntries` 返回 `EINTR`（部分结果）**：记日志后**用部分结果继续清理**，不整体放弃。
+- **`ListEntries` 其它错误**：记错误并直接 return，本轮不清理。
+- **`DeleteEntries` 出错**：记 `entriesDeleted` 与耗时，指标仍累加已删数量。
+
+### 1.5 一次真实操作示例
+
+场景：一个 UDP Service `dns`（ClusterIP 10.96.0.10，NodePort 30053），后端 2 个 Pod 缩到 1 个。
+
+| 步 | 动作 | 节点可见 |
+|---|---|---|
+| 1 | 删掉一个 backend Pod | EndpointSlice 变化 |
+| 2 | kube-proxy sync | `syncProxyRules` 重建规则 |
+| 3 | 规则重建后 | `CleanStaleEntries` 运行，`ListEntries` 列 UDP 条目 |
+| 4 | 判陈旧 | 指向已删 Pod 的 flow：orig-dst=10.96.0.10:53 命中，reply-src=已删 Pod IP 不在 serving 集 → 待删 |
+| 5 | 删除 | `DeleteEntries` 删掉，日志 `entriesDeleted=N`，指标累加 |
+| 6 | NodePort 30053 | 因仍有 1 个 serving endpoint，NodePort 清理照常执行 |
+
+> 协议限制、四类 frontend、NodePort 护栏、EINTR 分支均由当前代码可确认（§2）；实际删除数量与耗时属运行期，`[待运行验证]`。
+
+### 1.6 边界、非目标与验收表现
+
+- **非目标**：TCP 连接的陈旧处理（靠 conntrack 自身超时/sysctl）、规则生成细节。
+- **验收表现**：UDP Service 缩容后，`conntrack -L` 里不再有指向死 Pod 的条目；`entriesDeleted` 日志/指标出现。
+
+---
+
+## 2. 开发视角：conntrack 清理（`pkg/proxy/conntrack/`）
+
+### 2.1 实现地图
+
+| 文件 | 角色 |
 |---|---|
-| Service 缩容（删 endpoint） | 清理指向已删 Pod 的 conntrack 项 |
-| Service 删除 | 清理该 Service frontend 的所有 conntrack 项 |
-| 不清理的后果 | 流量继续发往死 Pod（连接超时/重置） |
+| `cleanup.go` | `CleanStaleEntries` 主算法 |
+| `conntrack.go` | `conntracker`：ListEntries / DeleteEntries（netlink） |
+| `filter.go` | `flowFilter` 去重 |
+| `sysctls.go` | conntrack sysctl 调整 |
+| `fake.go` | 测试替身 |
 
-### 1.2 可观测信号
-
-- `entriesDeleted` 日志（清理了多少 conntrack 项）。
-- 陈旧连接导致的连接超时/重置（未清理时）。
-
----
-
-## 2. 开发视角：conntrack 清理
-
-### 2.1 `CleanStaleEntries`——清理入口（cleanup.go `CleanStaleEntries+0`，:47）
+### 2.2 `CleanStaleEntries`——清理入口（`CleanStaleEntries+0`）
 
 ```text
-CleanStaleEntries(ct, ipFamily, svcPortMap, ...)
-├── entries = ct.ListEntries(ipFamily)            列全部 conntrack 项   ct.ListEntries+0 (:59)
-├── 构造 serving endpoints 集合（空集 = 所有 frontend 流量都陈旧）
-├── for svcPortMap 中每个 service:
-│    └── 筛出指向已消失 endpoint 的 flow（陈旧）
-└── ct.DeleteEntries(ipFamily, staleFlows)        ct.DeleteEntries+0 (:69)
-      ↑ 删除陈旧项，记 entriesDeleted
+CleanStaleEntries(ct, ipFamily, svcPortMap, endpointsMap, deletedServices)   CleanStaleEntries+0
+├── entries = ct.ListEntries(ipFamilyMap[ipFamily])                +7
+│     ├── err == EINTR → 用部分结果继续                            +9~+15
+│     └── 其它 err → 记错误 return                                 +16~+19
+├── serviceIPEndpoints / serviceNodePortEndpoints 建空映射          +18~+21
+├── for {deletedServices,nil}, {svcPortMap,endpointsMap}:          +32~+95
+│   │   ↑ 已删 Service 配 nil 集、先处理(防 frontend IP 复用被覆盖)
+│   ├── svc.Protocol() != UDP → continue                          +40~+42
+│   ├── 收集 IsServing() 的 endpoint IP:Port                        +45~+58
+│   ├── ClusterIP / LoadBalancerVIPs / ExternalIPs → serviceIPEndpoints   +73~+83
+│   └── NodePort≠0 且 endpoints 非空 → serviceNodePortEndpoints    +90~+94
+│         ↑ NodePort 按目的端口匹配,空集会误删无关流量,故护栏
+├── for entry in entries:                                          +98~+130
+│   ├── entry.Forward.Protocol != UDP → continue                  +101~+103
+│   ├── orig-dst=Forward.DstIP, reply-src=Reverse.SrcIP            +105~+110
+│   ├── serviceIPEndpoints 命中且 reply 不在集合 → 待删             +116~+120
+│   └── serviceNodePortEndpoints 命中且 reply 不在集合 → 待删        +125~+129
+└── ct.DeleteEntries(ipFamilyMap[ipFamily], flows)                 +132
+      └── 记 entriesDeleted 日志 + 两个指标                         +133~+140
 ```
-**语义：** 只删「指向已不存在的 endpoint」的 conntrack 项——活的连接不动。
 
-### 2.2 conntracker（conntrack.go）
+**语义**：只删「frontend 匹配、reply 方向不再是 serving endpoint」的 **UDP** 条目；活连接不动。
+
+### 2.3 conntracker（`conntrack.go`）
 
 | 方法 | 锚点 | 作用 |
 |---|---|---|
-| `New` | `New+0`（:50） | 构造 conntracker（netlink handler） |
-| `ListEntries` | `ct.ListEntries+0`（:59） | 列指定 ipFamily 的全部 conntrack 项 |
-| `DeleteEntries` | `ct.DeleteEntries+0`（:69） | 删除指定 flow 列表 |
+| `New` | `New+0` | 构造 conntracker（默认 netlink handler） |
+| `newConntracker` | `newConntracker+0` | 注入 netlinkHandler（可测） |
+| `ct.ListEntries+0` | — | 列指定 `AF_INET/AF_INET6` 的全部条目 |
+| `ct.DeleteEntries+0` | — | 删除指定 flow 列表，返回删除数 |
 
-### 2.3 flowFilter 去重（filter.go）
+`ipFamilyMap`（`cleanup.go` 末尾）：`IPv4Protocol→AF_INET`、`IPv6Protocol→AF_INET6`——双栈各清各的。
 
-- `newFlowFilter+0`（:36）：从已有 flow 构造过滤器。
-- `flowKey+0`（:47）：构造 flow 的唯一键（协议+src/dst+port）。
-- `MatchConntrackFlow+0`（:61）：判断一个 flow 是否匹配（是否陈旧）。
+### 2.4 flowFilter 去重（`filter.go`）
+
+- `newFlowFilter+0`：从已有 flow 构造过滤器。
+- `flowKey+0`：构造 flow 唯一键（协议 + src/dst + port）。
+- `f.MatchConntrackFlow+0`：判断一个 flow 是否匹配（是否陈旧）。
+
+### 2.5 conntrack sysctl 调整（`sysctls.go`，补旧版缺口）
+
+- `SetSysctls+0`：入口，按 `KubeProxyConntrackConfiguration` 调整。
+- `setSysctls+0` / `getConntrackMax+0`：实际设置与按 CPU 数推算 max。
+- `realConntrackConfigurer` 各 setter：`SetMax`、`SetHashsize`、`GetHashsize`、`SetTCPEstablishedTimeout`、`SetTCPCloseWaitTimeout`、`SetTCPBeLiberal`、`SetUDPTimeout`、`SetUDPStreamTimeout`。
 
 ---
 
 ## 3. 开发视角：ServiceCIDR 处理
 
-### 3.1 `ServiceCIDRConfig`——ServiceCIDR informer（config.go）
+### 3.1 节点侧 `ServiceCIDRConfig`（`pkg/proxy/config/config.go`）
 
 | 方法 | 锚点 | 作用 |
 |---|---|---|
-| `NewServiceCIDRConfig` | `NewServiceCIDRConfig+0`（:370） | 构造 ServiceCIDR informer |
-| `RegisterEventHandler` | `c.RegisterEventHandler+0`（:397） | 注册 handler（proxier 实现） |
-| `Run` | `c.Run+0`（:402） | 启动 informer（`go Run`） |
-| `handleServiceCIDREvent` | `c.handleServiceCIDREvent+0`（:413） | 处理 ServiceCIDR 变化 |
+| `NewServiceCIDRConfig` | `NewServiceCIDRConfig+0` | 构造 ServiceCIDR informer |
+| `c.RegisterEventHandler+0` | — | 注册 handler（proxier 实现 `ServiceCIDRHandler`） |
+| `c.Run+0` | — | 启动 informer |
+| `c.handleServiceCIDREvent+0` | — | 处理 ServiceCIDR 增删改，回调 handler |
 
-### 3.2 proxier 的 ServiceCIDR 响应
+### 3.2 proxier 的 ServiceCIDR 响应（**iptables 也 no-op，已订正**）
 
-`proxier.OnServiceCIDRsChanged`（proxier.go :525-527）：**iptables 模式下是 no-op**（空函数）。因为 iptables 规则按 Service 逐个生成，不依赖 ServiceCIDR 网段聚合。
+| 模式 | 锚点 | 行为 |
+|---|---|---|
+| iptables | `OnServiceCIDRsChanged`（`pkg/proxy/iptables/proxier.go`） | **no-op**（空函数体） |
+| ipvs | `OnServiceCIDRsChanged`（`pkg/proxy/ipvs/proxier.go`） | **no-op**（空函数体） |
+| nftables | `OnServiceCIDRsChanged`（`pkg/proxy/nftables/proxier.go`） | 真实现：按 ipFamily 过滤 CIDR 写入 `serviceCIDRs` |
 
-**ipvs 模式**才用 ServiceCIDR——ipvs 需要知道 service 网段来配置虚拟服务器。
+> 订正：旧版写「iptables no-op，ipvs 才用」——**当前代码 ipvs 也是 no-op**，只有 nftables 真正消费 ServiceCIDR 网段。
 
-### 3.3 servicecidrs 控制器（控制面侧）
+### 3.3 控制面侧 servicecidrs 控制器（`pkg/controller/servicecidrs/`）
 
-`NewController+0`（servicecidrs_controller.go :71）→ `Run+0`（:137）→ `sync+0`（:294）：控制面维护 ServiceCIDR 对象（默认 ServiceCIDR、动态网段）。这是 apiserver/控制面侧，与 kube-proxy 的 ServiceCIDRConfig（节点侧）对应。
+`NewController+0` → `Run+0` → `sync+0`：控制面维护 `ServiceCIDR` 对象（默认 ServiceCIDR、动态网段）。与节点侧 `ServiceCIDRConfig` 对应——控制面产出对象，节点侧消费。
 
 ---
 
-## 4. 全链路时序（Service 缩容触发 conntrack 清理）
+## 4. 全链路时序（UDP Service 缩容触发 conntrack 清理）
 
 ```text
-Service 缩容（删 endpoint）
+UDP Service 缩容（删 endpoint）
 └── EndpointSlice 变化 → proxier.Sync → syncProxyRules（重建规则）
-     └── 旧 endpoint 消失 → 触发 conntrack 清理
-          └── CleanStaleEntries (cleanup.go:47)
-               ├── ct.ListEntries (conntrack.go:59) 列全部
-               ├── flowFilter.MatchConntrackFlow (filter.go:61) 筛指向死 Pod 的
-               └── ct.DeleteEntries (conntrack.go:69) 删陈旧项
-                    └── 后续流量不再发往死 Pod
+     └── 规则重建后 → conntrack.CleanStaleEntries（iptables/ipvs/nftables 三处调用点）
+          ├── ct.ListEntries (conntrack.go) 列本 ipFamily 全部条目
+          ├── 建 frontend→serving endpoints 映射（非 UDP service 跳过）
+          ├── 逐 entry：非 UDP 跳过；orig-dst 命中 frontend 且 reply-src 非活 endpoint → 待删
+          └── ct.DeleteEntries 删陈旧项 → entriesDeleted 日志 + 指标
+               └── 后续 UDP 流量不再发往死 Pod
 ```
 
 ---
@@ -124,44 +216,55 @@ Service 缩容（删 endpoint）
 
 | 保证 | 锚点 | 为什么必须保持 |
 |---|---|---|
-| 只删陈旧项 | `CleanStaleEntries+0`（筛指向消失 endpoint） | 活连接不动，只清理死路径 |
-| 去重过滤 | `flowKey+0`/`MatchConntrackFlow+0` | 避免重复删除同一 flow |
-| ServiceCIDR 独立监听 | `ServiceCIDRConfig.Run+0` | 网段变化（ipvs）及时响应 |
-| iptables no-op | `OnServiceCIDRsChanged+0`（:525） | iptables 按 Service 生成，无需网段聚合 |
+| 只清 UDP | `CleanStaleEntries+0`（service + entry 双重 UDP 判据） | TCP 靠自身超时，UDP 无连接才会发往死 Pod |
+| 四类 frontend 全覆盖 | `serviceIPEndpoints`/`serviceNodePortEndpoints` | ClusterIP/VIP/ExternalIP/NodePort 都可能有陈旧流 |
+| 只删陈旧项 | reply-src 不在 serving 集合判据 | 活连接不动，只清理死路径 |
+| NodePort 护栏 | `endpoints.Len()>0` 才清 NodePort | 按端口匹配会误删同端口无关流量 |
+| 已删 Service 优先 | `{deletedServices,nil}` 先处理 | frontend IP 被复用时用活 service 覆盖 |
+| 双栈 | `ipFamilyMap`（AF_INET/AF_INET6） | v4/v6 各清各的 |
+| 部分结果仍清理 | EINTR 分支继续 | 不因一次中断整体放弃 |
+| 三模式都触发 | iptables/ipvs/nftables 的 syncProxyRules 调用点 | 无论模式都能清理 |
+| ServiceCIDR 独立监听 | `ServiceCIDRConfig.Run+0` | 网段变化及时回调 |
+| nftables 才用网段 | iptables/ipvs `OnServiceCIDRsChanged` no-op | 只有 nftables 消费 CIDR |
 
 ---
 
 ## 6. 验证与边界
 
-### 6.1 代码回核
+### 6.1 代码回核（当前工作区 HEAD `95f66635edf`）
 
-本专题所有「符号+偏移」均在 HEAD `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上复核：
-- conntrack：`CleanStaleEntries+0`（cleanup.go:47）、`conntracker+0`（conntrack.go:44）、`New+0`（:50）、`ct.ListEntries+0`（:59）、`ct.DeleteEntries+0`（:69）
-- filter：`newFlowFilter+0`（filter.go:36）、`flowKey+0`（:47）、`f.MatchConntrackFlow+0`（:61）
-- ServiceCIDR：`NewServiceCIDRConfig+0`（config.go:370）、`c.RegisterEventHandler+0`（:397）、`c.Run+0`（:402）、`c.handleServiceCIDREvent+0`（:413）
-- 控制面：`NewController+0`（servicecidrs_controller.go:71）、`Run+0`（:137）、`sync+0`（:294）
-- proxier：`OnServiceCIDRsChanged+0`（proxier.go:525-527）
+- `pkg/proxy/conntrack/cleanup.go`：`CleanStaleEntries+0`(47)、`ipFamilyMap`(189)
+- `pkg/proxy/conntrack/conntrack.go`：`New+0`(50)、`newConntracker+0`(54)、`ct.ListEntries+0`(59)、`ct.DeleteEntries+0`(69)
+- `pkg/proxy/conntrack/filter.go`：`newFlowFilter+0`(36)、`flowKey+0`(47)、`f.MatchConntrackFlow+0`(61)
+- `pkg/proxy/conntrack/sysctls.go`：`SetSysctls+0`(35)、`setSysctls+0`(68)、`getConntrackMax+0`(131) 及各 setter
+- `pkg/proxy/config/config.go`：`NewServiceCIDRConfig+0`(370)、`c.RegisterEventHandler+0`(397)、`c.Run+0`(402)、`c.handleServiceCIDREvent+0`(413)
+- 控制面 `pkg/controller/servicecidrs/servicecidrs_controller.go`：`NewController+0`(71)、`Run+0`(137)、`sync+0`(294)
+- proxier：iptables `OnServiceCIDRsChanged`(527, no-op)、ipvs `OnServiceCIDRsChanged`(655, no-op)、nftables `OnServiceCIDRsChanged`(872, 实现)；三处 `CleanStaleEntries` 调用点 iptables 1429 / ipvs 1251 / nftables 1874
 
-**基准漂移核对（88939239381 → 6bf0bfd，168 提交区间）**：`pkg/proxy/conntrack/`（cleanup.go / conntrack.go / filter.go）、`pkg/proxy/config/config.go`（ServiceCIDRConfig）、`pkg/controller/servicecidrs/`、`pkg/proxy/iptables/proxier.go`、`pkg/proxy/nftables/proxier.go` 经 `git diff --stat` 与 codegraph 抽查，上述全部符号定义行与实现语义**均无变化**，本文锚点原样有效。nftables 大改（proxier.go +26/−80）落在 `syncProxyRules`（:1131）规则生成与元素存储侧，其 `OnServiceCIDRsChanged`（:872，按 ipFamily 过滤 CIDR 写入 `serviceCIDRs` 字段）实现未变——本篇 §3.2「iptables 模式 no-op / nftables、ipvs 模式才用 ServiceCIDR」的结论仍成立。
+> **勘误（三处）**：① conntrack 清理**只处理 UDP**（旧版未提协议限制）；② ipvs 的 `OnServiceCIDRsChanged` 也是 no-op（旧版说「ipvs 才用 ServiceCIDR」，实际只有 nftables 用）；③ proxier `OnServiceCIDRsChanged` 行号 525→527。
 
 ### 6.2 生产实测
 
-**未实测** `[待运行验证]`。conntrack 清理实际删除数量、ServiceCIDR 变化响应时序均为代码推断，未在真实节点 `conntrack -L`/观测清理日志验证。
+**未实测** `[待运行验证]`。conntrack 清理实际删除数量、EINTR 频率、ServiceCIDR 变化响应时序均为代码推断，未在真实节点 `conntrack -L` / 观测清理日志验证。
 
-### 6.3 已知缺口
+### 6.3 已知缺口（较旧版收敛）
 
-| 缺口 | 性质 | 说明 |
+| 缺口 | 性质 | 本次状态 |
 |---|---|---|
-| CleanStaleEntries 全文 | 未逐行读 | :47 起的完整筛选逻辑（serving endpoints 集合构造）未展开 |
-| ipvs ServiceCIDR | 未深挖 | ipvs 模式下 ServiceCIDR 网段的具体使用未读 |
-| dual-stack | 未深挖 | ipv4/ipv6 双栈 conntrack 清理未展开 |
-| sysctls | 未深挖 | `sysctls.go` 的 conntrack sysctl 调整未读 |
+| CleanStaleEntries 全文 | 未逐行读 | **已补**（§2.2 完整分支，含四类 frontend、NodePort 护栏、EINTR） |
+| 仅 UDP | 旧版遗漏 | **已补**（§0.3、§1、§2.2 双重 UDP 判据） |
+| dual-stack | 未深挖 | **已补**（§2.3 `ipFamilyMap` v4/v6 各清各的） |
+| sysctls | 未深挖 | **已补**（§2.5 `SetSysctls` 及各 setter 定位） |
+| ipvs/nftables ServiceCIDR 具体使用 | 未深挖 | 部分——已订正为「仅 nftables 用」；nftables 内部 `serviceCIDRs` 消费未逐行读 |
+| filter.go 全文 | 未深挖 | 锚点已定位，去重键构造细节未展开 |
 
 ### 6.4 修改联动
 
-- 改清理算法 → `CleanStaleEntries`/`MatchConntrackFlow`，同步本文 §2。
-- 改 ServiceCIDR 响应 → `ServiceCIDRConfig`/`OnServiceCIDRsChanged`，同步 §3。
+- 改清理算法 → `CleanStaleEntries` / `MatchConntrackFlow`，同步本文 §2。
+- 改协议范围（如纳入 TCP）→ `CleanStaleEntries` 两处 UDP 判据 + §0.3、§1 结论。
+- 改 ServiceCIDR 响应 → `ServiceCIDRConfig` / 各 proxier `OnServiceCIDRsChanged`，同步 §3。
+- 改 conntrack sysctl → `sysctls.go`，同步 §2.5。
 
-**关联文档：** [16-kube-proxy网络代理](../sourceReader/16-kube-proxy网络代理.md)（kube-proxy 全貌）、[kube-proxy规则生成](kube-proxy规则生成.md)（规则生成）、[workqueue机制](workqueue机制.md)（事件驱动）。
+**关联文档**：[16-kube-proxy网络代理](../sourceReader/16-kube-proxy网络代理.md)（kube-proxy 全貌）、[kube-proxy规则生成](kube-proxy规则生成.md)（规则生成）、[workqueue机制](workqueue机制.md)（事件驱动）。
 
 [总目录](../sourceReader/README.md)
