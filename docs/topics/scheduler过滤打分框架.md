@@ -28,7 +28,7 @@
 1. **框架驱动**：过滤打分不是硬编码，而是**插件框架**——每个维度（资源、端口、亲和…）是一个插件，实现对应扩展点接口，frameworkImpl 执行器统一调度。
 2. **PreFilter 可缩小候选集**：PreFilter 可返回节点子集（如 volume node affinity 限定），后续 Filter 只跑子集。
 3. **过滤可并行**：`findNodesThatPassFilters` 用 `parallelize` 并行评估节点，结果聚合进 diagnosis。
-4. **打分 = 插件分 × 权重 求和**：每个 Score 插件返回 0-100 分，按配置权重加权，`TotalScore` 求和，选最高分（平局随机）。
+4. **打分 = 插件分 × 权重 求和**：每个 Score 插件返回 0-100 分，按配置权重加权，`TotalScore` 求和，选最高分（平局按 `Randomizer` 字段打破，见 §3.7）。
 5. **单可行节点跳过打分**：只有 1 个可行节点（或 firstFit）时直接返回，跳过打分阶段。
 
 ### 0.3 扩展点一览（本专题覆盖 ★）
@@ -147,7 +147,7 @@ RunScorePlugins(ctx, state, pod, nodes) → []NodePluginScores
 └── 汇总：每节点 TotalScore = Σ (插件分 × 权重)
 ```
 
-**打分公式：** `TotalScore(node) = Σ_plugin (Score_plugin(node) × Weight_plugin)`。选 `TotalScore` 最大的节点；平局用 `Randomizer`（rand.Int）打破。
+**打分公式：** `TotalScore(node) = Σ_plugin (Score_plugin(node) × Weight_plugin)`。选 `TotalScore` 最大的节点；平局按 `Randomizer` 字段打破（建堆时比较，见 §3.7 订正）。
 
 ### 3.3 打分阶段的关键点
 
@@ -196,6 +196,43 @@ cycleProvider != nil
 
 ---
 
+### 3.6 并行过滤的 goroutine 池（`parallelize`，补缺口）
+
+过滤阶段的并行不是无界 goroutine，而是 `Parallelizer`（`pkg/scheduler/framework/parallelize/parallelism.go`）：
+
+```text
+DefaultParallelism = 16                          parallelism.go:28
+Until(ctx, pieces, doWorkPiece, operation)       Parallelizer.Until+0
+├── chunkSize = chunkSizeFor(pieces, parallelism)
+│     = max(1, min(√n, n/parallelism + 1))       ← 兼顾 CPU 利用率与分块开销
+├── workers = numWorkersForChunkSize(parallelism, pieces, chunkSize)
+│     = min(chunks, parallelism)                 ← 分块数不足时不开满
+└── workqueue.ParallelizeUntil(ctx, parallelism, pieces, doWorkPiece, WithChunkSize(chunkSize))
+```
+
+- **池大小 = `DefaultParallelism(16)`**（`NewParallelizer(p)` 可覆盖），不是按节点数无限扩。
+- **chunkSize 是 `√n` 与 `n/parallelism+1` 取小再与 1 取大**——节点少时分块小、节点多时按 parallelism 均分，保证 CPU 吃满又不产生过多分块。
+- `workers = min(chunks, parallelism)`：节点数很少（chunks < 16）时只起 chunks 个 worker，不空转。
+- 每次 `Until` 用 `metrics.Goroutines.WithLabelValues(operation)` 一次性 `Add(+workers)`/`defer Add(-workers)` 记 goroutine 数（注释：一次 Add 比每 piece Inc/Dec 高效，对 affinity/topology spreading/preemption 都有提升）。
+
+### 3.7 选节点排序：`NewSortedScoredNodes` 建堆（补缺口）
+
+打分结果不是排序数组，而是**按 `TotalScore` 建的最大堆**（`pkg/scheduler/framework/sorted_nodes.go`）：
+
+```text
+NewSortedScoredNodes(nodeScoreList)              NewSortedScoredNodes+0
+├── h = nodeScoreList（直接把切片当堆）
+└── heap.Init(&h)                                O(n) 建堆，非 O(n log n) 排序
+
+nodeScoreHeap.Less(i,j)                          ← 关键比较器
+    TotalScore 大者优先
+    相等时 → Randomizer 大者优先                 ← 平局打破不是 rand.Int
+Pop()                                            heap.Pop → 取最高分节点
+```
+
+**订正**：本篇早先记的「平局用 `Randomizer`（`rand.Int`）打破」不够准确——当前代码是**堆比较器里直接比 `Randomizer` 字段**（`nodeScoreHeap.Less+0`：`TotalScore` 相等则比 `h[i].Randomizer > h[j].Randomizer`）。`Randomizer` 是打分阶段预先算好挂在每个 `NodePluginScores` 上的值，建堆时只是取用，不是 `Pop` 时再掷骰子。
+- `UnorderedList+0`：返回堆内原始顺序（非按分排序）的拷贝，注释提醒**只拷外层切片**、内层 `Scores` 仍与堆共享，调用方不得改。
+
 ## 4. 扩展点接口（插件怎么写）
 
 | 扩展点 | 接口定义（均在 staging `kube-scheduler/framework/interface.go`） | 核心方法 |
@@ -234,7 +271,7 @@ SchedulePod (algorithm.go)
      prioritizeNodes (schedule_one.go)
      ├── RunPreScorePlugins (runtime/framework.go)
      ├── RunScorePlugins (runtime/framework.go) → nodesScores（分×权重求和）
-     └── NewSortedScoredNodes().Pop() → 最高分节点（平局随机）
+     └── NewSortedScoredNodes().Pop() → 最高分节点（平局比 Randomizer 字段）
           └── Reserve → Permit → PreBind → Bind（写 apiserver）→ PostBind
 ```
 
@@ -259,9 +296,9 @@ SchedulePod (algorithm.go)
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | 各默认插件实现 | 未深挖 | NodeResourcesFit/NodeAffinity/InterPodAffinity 等具体 Filter/Score 插件的打分公式未逐行读 |
-| parallelize 并行度 | 未深挖 | `parallelize` 的 goroutine 池大小与调度未展开 |
+| parallelize 并行度 | **已补**（§3.6） | DefaultParallelism=16；chunkSize=max(1,min(√n,n/parallelism+1))；workers=min(chunks,parallelism) |
 | extender 打分 | 未深挖 | HTTP extender 的分数合并未读 |
-| 选节点排序 | 未深挖 | `sorted_nodes.go` · `NewSortedScoredNodes+0`建堆与 `NodeWithRank` 排序细节未逐行读 |
+| 选节点排序 | **已补+订正**（§3.7） | TotalScore 最大堆 O(n) 建堆；平局比 Randomizer 字段（非 Pop 时 rand.Int） |
 | RankNodes 扩展点 | 未深挖 | PodGroup 调度周期下 `runtime/framework.go` · `f.RunRankNodesPlugins+0`重排节点逻辑未展开 |
 | SignPlugin / 批处理 | 未深挖 | 各扩展点接口现要求 co-implement `SignPlugin`（staging `interface.go`:799）以启用 `OpportunisticBatch` 缓存复用，见 §3.4 |
 
