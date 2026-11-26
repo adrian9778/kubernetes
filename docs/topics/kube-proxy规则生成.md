@@ -281,14 +281,50 @@ nftables 模式同形，只是最后一步换成 `knftables.Transaction` 提交�
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | iptables `syncProxyRules` 全文 | 未逐行读 | 各 Service 类型（ClusterIP/ExternalIP/NodePort/LB）分支未逐行展开 |
-| sessionAffinity | 未深挖 | iptables `KUBE-SEP` recent 模块粘性规则未读 |
+| sessionAffinity | **已补**（§7.4） | recent 模块「先 rcheck 后 set」两段；StickyMaxAgeSeconds + --reap；排在概率规则之前 |
 | conntrack 清理 | 未深挖 | `conntrack/` 连接跟踪清理未展开 |
-| healthcheck nodePort | 未深挖 | `healthcheck/` 健康检查 nodePort 未读 |
+| healthcheck nodePort | **已补**（§7.5） | SyncServices/SyncEndpoints/ServeHTTP；200 判据 = 本地 endpoints≠0 且 kube-proxy 健康 |
 | ipvs 规则生成 | 未深挖 | VS/RS 增删与调度器选择未展开 |
 | nftables 部分同步细节 | 未逐行读 | `runTransaction`/`flushRules` 等提交辅助函数、`nftablesBaseChains`/`nftablesJumpChains`/`servicesChain` 常量成员 `[源码未确认]` |
 | 双栈 `metaProxier` | 未深挖 | 仅定位 `metaProxier`，双栈分发细节未展开 |
 
-### 7.4 修改联动
+### 7.4 sessionAffinity 粘性规则（iptables recent 模块，补缺口）
+
+ClientIP 会话亲和靠 iptables `recent` 模块的「先查后记」两段实现（`pkg/proxy/iptables/proxier.go`）：
+
+**① 粘性匹配（写在 Service 链，`syncProxyRules` 内）**——仅当 `SessionAffinityType()==ClientIP`：
+```text
+-A <svcChain> -m recent --name <endpointChain> --rcheck --seconds <StickyMaxAgeSeconds> --reap -j <endpointChain>
+```
+- 对**每个 endpoint** 写一条：源 IP 在该 endpoint 的 recent 列表里、且在 `StickyMaxAgeSeconds` 内 → 直接跳到该 endpoint 链（粘住上次选中的后端）。
+- `--reap` 顺带清掉过期表项。这条要排在概率负载均衡规则**之前**（`syncProxyRules+1435` 注释「First write session affinity rules」），否则概率规则先命中就把粘性绕过了。
+
+**② 粘性记录（写在 endpoint 链，`writeEndpointRules` 内）**：
+```text
+-s <epIP> -j KUBE-MARK-MASQ
+-m recent --name <endpointChain> --set        ← 仅 ClientIP 时追加
+-j DNAT --to-destination <epIP:port>
+```
+- 流量真正走到某 endpoint 时，用 `--set` 把**客户端源 IP** 记进该 endpoint 的 recent 列表——下次同源 IP 就被 ① 命中。
+
+**为什么分两段**：① 是「读」（决定去哪），② 是「写」（记住去过哪）。列表名用 endpoint 链名，天然按后端分桶。
+
+### 7.5 healthcheck nodePort（`pkg/proxy/healthcheck/`，补缺口）
+
+为带 `healthCheckNodePort` 的 Service（ExternalTrafficPolicy=Local）提供节点级健康检查 HTTP 端点：
+
+- `NewServiceHealthServer` → `newServiceHealthServer+0`：按 `nodePortAddresses` 解析本节点 IP（`MatchAll()` 不成立时取匹配的节点 IP，失败则退化为监听所有地址）。
+- `server.SyncServices+0`：按 Service → healthCheckNodePort 映射，为每个 Service 起/停一个 `hcInstance`（`listenAndServeAll` 在每个 nodeIP:healthCheckPort 上监听）。
+- `hcHandler.ServeHTTP+0` 的响应判据（`service_health.go:260`）：
+  ```text
+  count = svc.endpoints（本节点本地 endpoints 数，由 SyncEndpoints 更新）
+  kubeProxyHealthy = healthzServer.Health().Healthy
+  count != 0 && kubeProxyHealthy → 200，否则 503
+  ```
+  响应头 `X-Load-Balancing-Endpoint-Weight: <count>` + JSON body `{namespace,name,localEndpoints,serviceProxyHealthy}`。
+- **意义**：LB（如云 SLB）轮询此端点决定是否把流量导到本节点——本节点没有该 Service 的本地 endpoint 时返回 503，LB 就摘掉该节点，避免流量进到没后端的节点被丢弃。
+
+### 7.6 修改联动
 
 - 改链结构 → `proxier.syncProxyRules` / `proxier.writeServiceToEndpointRules`，同步本文 §3。
 - 改负载均衡 → iptables `computeProbability`/`proxier.probability`，或 nftables `proxier.writeServiceToEndpointDNATs`/`proxier.writeServiceToEndpointJumps`，同步 §3.3 / §5.3。
