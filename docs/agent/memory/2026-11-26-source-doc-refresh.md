@@ -73,3 +73,44 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 - `?` 598 处裸名歧义为工具按 base-name 报告，非失效（同名符号跨文件），锚点已带路径或 receiver 消歧。
 - 生产运行期行为（DRA 抢占、APF 过载、leader 切换、退避节奏等）均标 `[待运行验证]`，未在真实集群实测。
 - `sr_tools.py` 在 `.progress/`（gitignore），其修复未进版本库——台账即记录。
+
+---
+
+# 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
+
+## 一句话结论
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。本轮 4 篇，各一 commit，共修 **5 处真实语义错误**（旧文档写错，非行号漂移）。
+
+## 基准核对
+- 文档基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`；当前 HEAD `95f66635edfbfdd8778a63cfb44557105a2e7432`。
+- `git diff --name-only 6bf0bfd..HEAD` 排除 docs 后为空 → 代码零漂移，工作区仅 `.codegraph/` 未跟踪。
+- 全库 verify：✗ 5（全为工具局限，见上）→ 本轮后 ✗ 10（新增 5 处均为重写篇新引入的 `sr_tools.py offset` 工具名假阳性，非失效）。
+
+## 本轮加深的篇目（按 thinness 序，选「缺生产层/缺例子/缺图」最甚者）
+| 篇目 | 加深前 | 加深后 | 修的真实错误 |
+|---|---|---|---|
+| etcd-watch链路 | 193行/0例/0图 | 295行 | 基准滞留 `782c049`；补 bookmark/窗口容量/并发保序 4 缺口 |
+| kubelet-volume-manager | 188行/0锚/0例 | 286行 | **reconcile 循环已变**：`readyToUnmount` 门控 + `reconstructVolumes` + `cleanOrphanVolumes` + 节点状态回填；`reconciler_common` 六函数行号整体下移 |
+| CRD-conversion-webhook | 180行/0锚/0例 | 267行 | **路径错**（`customresource/`→`conversion/`）；**None 策略语义错**（无结构比较，nopConverter 原样返回）；**safe 包装语义错**（仅 webhook 路径 DeepCopy） |
+| conntrack与ServiceCIDR | 167行/0锚/0例 | 269行 | **只清 UDP**（旧版未提，最致命）；**ipvs 的 OnServiceCIDRsChanged 也是 no-op**（旧版说 ipvs 才用 ServiceCIDR，实际仅 nftables） |
+
+## 本轮独有发现
+1. **conntrack 清理只处理 UDP**：`CleanStaleEntries` 在 service 侧（`Protocol()!=UDP` skip）与 entry 侧（`Forward.Protocol!=IPPROTO_UDP` skip）双重过滤。TCP 靠 conntrack 自身超时。旧文档完全没提协议限制，是最危险的误导。
+2. **NodePort 清理有安全护栏**：NodePort 按**目的端口**匹配，Service 无 serving endpoint 时会误删同端口的非 kube-proxy 流量，故 `endpoints.Len()>0` 才清 NodePort。
+3. **CRD conversion 的 None 策略没有「结构相同」判定**：直接 `nopConverter` 原样返回；safe 包装的 DeepCopy 只在 webhook 路径，内置 scheme 转换路径不拷贝——旧文档两处都是脑补。
+4. **etcd watch 并发解码不乱序**：`collectEventProcessing` 按投递顺序逐个等结果，并行只加速 transform。
+5. **watch cache 容量自适应**：`[100,102400]`，按 `eventFreshDuration` 内是否满决定 ×2/÷2。
+
+## 可复用复核语句
+```bash
+# 加深后单篇校验（应只剩 sr_tools.py 工具名假阳性）
+python3 docs/sourceReader/.progress/sr_tools.py verify docs/topics/<篇目>.md 2>&1 | grep -E '^\s*✗|总数'
+# 全库校验（必须 -z，否则 git ls-files 对中文路径加引号会让工具崩）
+ALL=$(git ls-files -z 'docs/sourceReader/*.md' 'docs/topics/*.md' 'docs/sourceReader/evidence/*.md' | tr '\0' '\n')
+python3 docs/sourceReader/.progress/sr_tools.py verify $ALL 2>&1 | grep -E '^总数|^✗ '
+```
+
+## 遗留与后续
+- 加深按 thinness 序推进，本轮完成 4 篇；下一批候选：informer-resync机制(26处残留行号)、scheduler过滤打分框架(16)、设备插件注册与Allocate(10)、etcd3写入路径。
+- 全库仍有约 120 处 `file.go:行号` 残留（用户本轮未选「清除残留行号」，仅选「加深内容」），未处理。
+- 生产实测项仍全部 `[待运行验证]`。
