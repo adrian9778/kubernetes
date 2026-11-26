@@ -79,9 +79,19 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。九批共 **19 个不同篇目**（各一 commit，含 1 篇分两批加深），共订正 **26 处真实语义错误/遗漏** + 补 **50 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十批共 **23 个不同篇目**，各一 commit，共订正 **30 处真实语义错误/遗漏** + 补 **58 处机制**。
 
-> 计数订正：本节先前几版把「批次数累加」误当篇目数（报成 22 篇）。实际去重后为 **19 篇**——`git log origin/adrian..HEAD --grep='deepen\|fill\|pin to HEAD'` 逐条核对为 19 个不同 topic。批次数（九批）是执行轮次，不等于篇目数。
+## 第十批（按未填缺口数排序）
+| 篇目 | 缺口 | 修的真实错误/补的机制 |
+|---|---|---|
+| kubelet-volume-manager | 5→3 | §6.5 operationexecutor 并发去重（pendingOperations 三级键；**RWO attach 不带 nodeName 才能挡跨节点重复 attach**）；§6.6 SELinux 6 个 Counter |
+| apiserver-discovery与OpenAPI | 4→2 | §6.4 aggregated discovery ETag 缓存（只对 JSON 做 SHA、靠 Vary 防串缓存）；§6.5 storageversionhash（sha256 前 8 字节） |
+| admission-webhook | 3→0 | **缺口清零**：§7.4 failurePolicy（Ignore=fail open 但父 ctx 取消仍返 Timeout）/reinvocation（只重调 IfNeeded 且之前调过的）/selector 匹配（MatchPolicy=Equivalent） |
+
+## 第十批独有发现
+28. **admission webhook 的 Ignore 不是无脑放行**：`ignoreClientCallFailures` 时若**父 context 已取消/超时**仍返回 TimeoutError，只有「单个 webhook 超时、父 context 还在」才 continue 跳过——区分「父请求放弃」和「单个 webhook 慢」。
+29. **mutating webhook reinvocation 不补调首轮被跳过的 webhook**：注释明说「首轮因 label 不匹配被跳过，即使 label 后来匹配，reinvoke 也不调」；只有 `ReinvocationPolicy=IfNeeded` 且之前调过的才重调。
+30. **RWO 卷 attach 去重键不带 nodeName**：`operationexecutor` 按 (volume,pod,node) 判重，但 RWO 的 attach 键里 nodeName 传空串——否则会允许「同时尝试挂到 A 和 B」两个节点。
 
 ## 第九批（按未填缺口数排序）
 | 篇目 | 缺口 | 修的真实错误/补的机制 |
