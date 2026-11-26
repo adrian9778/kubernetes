@@ -2,7 +2,7 @@
 
 # informer resync 机制专题
 
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。工作区 HEAD 在其后者为纯文档提交，`.go` 零差异，故本文锚点即基线代码事实。
+> **代码基准**：adrian @ `95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，Go 1.27.4）。工作区仅 `.codegraph/` 未跟踪。区间 `6bf0bfd..HEAD` 非 docs 代码零改动，故 resync 相关符号与基线一致；本文全部锚点在当前 HEAD 复核。
 > **范围**：client-go SharedIndexInformer 的 resync（重新同步）机制——resyncPeriod 如何确定、shouldResync 如何判定、resync 事件如何产生并分发、以及 resync 与 List/Watch 的关系。
 > **不覆盖**：DeltaFIFO 的 List/Watch 增量（见篇 11）；etcd 侧的 watch；具体 controller 如何使用 resync。
 > **主文件**：`staging/src/k8s.io/client-go/tools/cache/shared_informer.go`（resync 判定与分发）、`.../cache/delta_fifo.go`（Sync Delta）、`.../cache/controller.go`（Config.FullResyncPeriod）。
@@ -135,7 +135,7 @@ t=60s   resync 触发 → OnUpdate(A, A) → 重新调谐
 ### 2.3 真实调用链与关键源码锚点
 
 ```text
-AddEventHandlerWithResyncPeriod(handler, resyncPeriod) (shared_informer.go:176)
+AddEventHandlerWithResyncPeriod(handler, resyncPeriod) （`shared_informer.go` `AddEventHandlerWithResyncPeriod+0`）
   └── determineResyncPeriod (+1035) 确定实际周期（上调到 check period）
        └── newProcessorListener(resyncPeriod) → processorListener
             └── sharedProcessor.addListener
@@ -185,12 +185,12 @@ sharedIndexInformer.Run
 
 | 字段/规则 | 锚点 | 说明 |
 |---|---|---|
-| `resyncCheckPeriod` | shared_informer.go:775 | reflector resync timer 的触发周期 |
-| `defaultEventHandlerResyncPeriod` | shared_informer.go:779 | 未指定时 handler 的默认 resyncPeriod |
-| `minimumResyncPeriod` | shared_informer.go:1050（=1s） | resyncPeriod 下限 |
-| `Config.FullResyncPeriod` | controller.go:76 | = resyncCheckPeriod，传给 Reflector |
-| `Config.ShouldResync` | controller.go:77 | = processor.shouldResync |
-| `addNotification.isInInitialList` | shared_informer.go:844 | 区分初始列表与增量事件 |
+| `resyncCheckPeriod` | `shared_informer.go` · `resyncCheckPeriod` | reflector resync timer 的触发周期 |
+| `defaultEventHandlerResyncPeriod` | `shared_informer.go` · `defaultEventHandlerResyncPeriod` | 未指定时 handler 的默认 resyncPeriod |
+| `minimumResyncPeriod` | `shared_informer.go` · `Const:minimumResyncPeriod`（=1s） | resyncPeriod 下限 |
+| `Config.FullResyncPeriod` | `controller.go` · `Config.FullResyncPeriod` | = resyncCheckPeriod，传给 Reflector |
+| `Config.ShouldResync` | `controller.go` · `Config.ShouldResync` | = processor.shouldResync |
+| `addNotification.isInInitialList` | `shared_informer.go` · `addNotification.isInInitialList` | 区分初始列表与增量事件 |
 | resync 不发 List | distribute 从缓存取 | 与 relist（Reflector ListAndWatch）正交 |
 
 ### 2.6 分支、失败处理与必须保持的规则
@@ -208,7 +208,7 @@ sharedIndexInformer.Run
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码回核**：本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26）上复核（`shouldResync` :1364/:1593、`determineResyncPeriod` :1035、`minimumResyncPeriod` :1050、`distribute` sync 分支、`addNotification` :842/:844、`Sync DeltaType` delta_fifo.go:201、`sharedIndexInformer` :753、`handleDeltas` :1124、`sharedProcessor` :1221、`sharedProcessor.run` :1324）。相对旧基准 `782c049`，resync 机制相关符号的定义行与语义**零漂移**。
+- **代码回核**：本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26）上复核（`sharedProcessor.shouldResync`、`processorListener.shouldResync`、`determineResyncPeriod`、`minimumResyncPeriod`、`sharedProcessor.distribute` 的 sync 分支、`addNotification`、`Sync DeltaType`、`sharedIndexInformer`、`handleDeltas`、`sharedProcessor.run` —— 全部以符号+偏移定位，行号用 offset 实时取）。相对旧基准 `782c049`，resync 机制相关符号的定义行与语义**零漂移**。
 - **生产实测**：**未实测** `[待运行验证]`。resync 的实际触发周期、`OnUpdate(old==new)` 的到达、以及控制器对 resync 的处理均为代码推断，未在真实集群观测。
 
 ### 3.2 已知缺口和待验证事项
@@ -224,9 +224,54 @@ sharedIndexInformer.Run
 
 **改动这块前必查：**
 - 改 `determineResyncPeriod` → 同步 `minimumResyncPeriod` 与 `AddEventHandlerWithResyncPeriod` 的文档注释。
-- 改 `shouldResync` → 同步 processor 级（:1364）与 listener 级（:1593）两处。
+- 改 `shouldResync` → 同步 processor 级与 listener 级两处。
 - 改 resync 投递 → 同步 `distribute` 的 sync 分支与 `processorListener.run` 的 updateNotification 处理。
-- 改 batch 处理 → `processDeltasInBatch`（controller.go:903）与 `InOrderInformersBatchProcess` feature gate。
+- 改 batch 处理 → `processDeltasInBatch`（controller.go）与 `InOrderInformersBatchProcess` feature gate。
+- 改 resyncCheckPeriod 调整逻辑 → `AddEventHandlerWithResyncPeriod` 的 started/未 started 两分支 + `resyncCheckPeriodChanged`，同步本文 §3.3.0。
+
+#### resyncCheckPeriod 的动态调整（加深，旧版遗漏）
+
+`AddEventHandlerWithResyncPeriod` 注册 handler 时，若指定的 `resyncPeriod` 小于当前 `resyncCheckPeriod`，行为**按 informer 是否已启动分两条完全不同的路**（`shared_informer.go` `AddEventHandlerWithResyncPeriod+0`）：
+
+| informer 状态 | 条件 | 行为 | 影响 |
+|---|---|---|---|
+| 未启动（`!s.started`） | `resyncPeriod < resyncCheckPeriod` | **把 `resyncCheckPeriod` 下调**到 `resyncPeriod`，并调 `resyncCheckPeriodChanged` 重算**所有** listener 的实际周期 | 整个 informer 的 resync 节奏被这个 handler 拉快 |
+| 已启动（`s.started`） | 同上 | **只把这个 handler 的 `resyncPeriod` 上调**到 `resyncCheckPeriod`（打 Warning） | 不动其它 listener，新 handler 被放缓 |
+
+- `resyncCheckPeriodChanged`（`sharedProcessor.resyncCheckPeriodChanged+0`）：对每个 listener 用 `determineResyncPeriod(listener.requestedResyncPeriod, 新 checkPeriod)` 重算，再 `listener.setResyncPeriod`。它只被上面「未启动」分支调用（`AddEventHandlerWithResyncPeriod+0` 内的调用点）。
+- **为什么必须保持**：两条路保证「resync 实际周期 ≥ resyncCheckPeriod」这一不变式——未启动时可下调 check period 去贴合更快的 handler；启动后不能改全局节奏，只能把新 handler 抬到现有节奏。若漏掉任一条，就会出现「注册了 5s resync 却 30s 才触发」或「一个 handler 悄悄改快了所有人的 resync」。
+
+**resyncPeriod 的上限约束**（`AddEventHandlerWithResyncPeriod+0`）：`resyncPeriod < minimumResyncPeriod(1s)` → 先抬到 1s 并打 Info。
+
+#### processorListener 的三 goroutine 与背压（加深）
+
+每个 `processorListener` 用**三个 goroutine + 两个 channel + 无界环缓冲**把通知从 sharedProcessor 中继到一个 handler（`shared_informer.go` `processorListener` 结构注释）：
+
+| goroutine | 职责 |
+|---|---|
+| `add(notification)` | 把通知送进 `addCh`（生产侧入口） |
+| `pop()` | 从 `addCh` 泵到 `nextCh`，`nextCh` 跟不上时暂存到环缓冲 |
+| `run()` | 从 `nextCh` 收通知，同步调用对应 handler 方法 |
+| `watchSynced()` | 监听上游 synced，通知 `syncTracker`（实现「event handler has synced」） |
+
+- **背压不丢**：handler 慢时 `nextCh` 满 → `pop` 把通知堆进无界环缓冲（不丢弃）；`run` 里 pending 超过 `initialBufferSize` 会打 trace 日志（`run+0` 内 `pendingNotificationsLength` 检查）。
+- **resync 与真事件的顺序**：resync 通知与 watch 通知走同一 `addCh→nextCh→run` 管道，**严格按入队顺序**投递——处理器需幂等（`old==new` 时应跳过）。
+
+#### `isInInitialList` 语义（加深）
+
+`processorListener.run` 的 switch 分支（`run+0`）：
+
+```text
+case updateNotification: handler.OnUpdate(oldObj, newObj)     ← resync 事件走这里(old==new)
+case addNotification:
+    handler.OnAdd(newObj, isInInitialList)
+    if isInInitialList { p.syncTracker.Finished() }            ← 初始列表最后一个 Add 后标记
+case deleteNotification: handler.OnDelete(oldObj)
+```
+
+- `addNotification.isInInitialList`（`type addNotification+0`）区分「初始 List 的 Add」与「watch 增量的 Add」。
+- **resync 不产生 addNotification**：resync 走 `updateNotification{old==new}`，所以 `isInInitialList` 与 resync 正交——前者标记初始列表，后者是周期重投。
+- `syncTracker.Finished()`：初始列表投递完成后标记该 listener synced，参与「event handler has synced」聚合。
 
 #### relist（Reflector ListAndWatch）与 resync 的协作（加深）
 
@@ -239,7 +284,7 @@ relist 与 resync 是**两个不同层次的对账**，容易混淆：
 | 触发 | Reflector 周期 relist + watch 断连重连 | processorListener.shouldResync 周期判定 |
 | 作用 | 同步 apiserver 真相到缓存 | 驱动控制器重新调谐缓存对象 |
 
-**relist 的两种模式（`Reflector.ListAndWatchWithContext`，reflector.go:465）：**
+**relist 的两种模式（`reflector.go` · `Reflector.ListAndWatchWithContext+0`）：**
 1. **WatchList 模式**（`useWatchList=true`，feature gate `WatchListClient`）：`r.watchList(ctx)` 打开 watch 流拉数据。
 2. **常规 List 模式**（`fallbackToList=true`）：`r.list(ctx)` 一次性 List 全量。
 
@@ -260,32 +305,37 @@ handleBatchDeltas(logger, deltas, isInInitialList)
 ├── s.blockDeltas.Lock()（与 handleDeltas 同一把锁）
 └── processDeltasInBatch(logger, s, s.indexer, deltas, isInInitialList, s.keyFunc)
 ```
-- batch 路径受 **`InOrderInformersBatchProcess` feature gate** 控制（controller.go:64-66：`ProcessBatch must be non-nil` + feature gate enabled）。
-- 启用时 `Config.ProcessBatch`（controller.go:67）替代逐 Delta 的 `Process`，一次处理一批 Deltas——减少锁竞争。
-- 未启用时走逐 Delta 的 `Process`（controller.go:56）。
+- batch 路径受 **`InOrderInformersBatchProcess` feature gate** 控制（`controller.go` · `Config.ProcessBatch` 字段注释：`ProcessBatch must be non-nil` + feature gate enabled）。
+- 启用时 `Config.ProcessBatch` 替代逐 Delta 的 `Process`，一次处理一批 Deltas——减少锁竞争。
+- 未启用时走逐 Delta 的 `Process`（`controller.go` · `Config.Process`）。
 
 **设计要点（源码可证）：**
 1. **relist 与 resync 正交**：relist 对账「缓存 vs apiserver」，resync 对账「控制器 vs 缓存」——两层对账缺一不可。
-2. **WatchList 模式**：`useWatchList`（reflector.go:170，feature gate `WatchListClient`）启用时用 watch 流拉初始数据，否则回落常规 List。
+2. **WatchList 模式**：`useWatchList`（`reflector.go` · `Reflector` 字段，feature gate `WatchListClient`）启用时用 watch 流拉初始数据，否则回落常规 List。
 3. **batch 处理受 feature gate 控制**：`InOrderInformersBatchProcess` 启用时走 `processDeltasInBatch`，否则走逐 Delta 的 `processDeltas`。
 
-**源码索引：**
+**源码索引**（行号随代码漂移，统一以符号定位；实时行号用 `sr_tools.py offset` 取）：
 
-| 符号 | 文件:行 |
+| 符号 | 文件 |
 |---|---|
-| `AddEventHandlerWithResyncPeriod` | `shared_informer.go:176` |
-| `determineResyncPeriod` | `shared_informer.go:1035` |
-| `minimumResyncPeriod` | `shared_informer.go:1050` |
-| `sharedProcessor.shouldResync` | `shared_informer.go:1364` |
-| `processorListener.shouldResync` | `shared_informer.go:1593` |
-| `processorListener.determineNextResync` | `shared_informer.go:1602` 附近 |
-| `processorListener.run`（updateNotification 分支） | `shared_informer.go:1610` 附近 |
-| `sharedProcessor.distribute` | `shared_informer.go`（sync bool 分支） |
-| `addNotification` | `shared_informer.go:842` |
-| `Config.FullResyncPeriod` | `controller.go:76` |
-| `Config.ShouldResync` | `controller.go:77` |
-| `Sync DeltaType` | `delta_fifo.go:201` |
-| `handleDeltas` | `shared_informer.go:1124` |
+| `AddEventHandlerWithResyncPeriod+0` | `shared_informer.go` |
+| `determineResyncPeriod+0` | `shared_informer.go` |
+| `minimumResyncPeriod`（const=1s） | `shared_informer.go` |
+| `sharedProcessor.shouldResync+0` | `shared_informer.go` |
+| `sharedProcessor.resyncCheckPeriodChanged+0` | `shared_informer.go` |
+| `sharedProcessor.distribute+0`（sync bool 分支） | `shared_informer.go` |
+| `processorListener.shouldResync+0` | `shared_informer.go` |
+| `processorListener.determineNextResync+0` | `shared_informer.go` |
+| `processorListener.run+0`（updateNotification / addNotification 分支） | `shared_informer.go` |
+| `processorListener.watchSynced+0` | `shared_informer.go` |
+| `type addNotification`（含 isInInitialList） | `shared_informer.go` |
+| `resyncCheckPeriod` / `defaultEventHandlerResyncPeriod`（字段） | `shared_informer.go` |
+| `handleDeltas+0` / `handleBatchDeltas+0` | `shared_informer.go` |
+| `Config.FullResyncPeriod` / `Config.ShouldResync` / `Config.ProcessBatch` | `controller.go` |
+| `processDeltasInBatch+0` | `controller.go` |
+| `Sync DeltaType` | `delta_fifo.go` |
+
+> 源码目录：`staging/src/k8s.io/client-go/tools/cache/`。
 
 **关联文档：** [11-informer与workqueue机制](../sourceReader/11-informer与workqueue机制.md)（DeltaFIFO 聚合与弹出、handleDeltas）；[06-apiserver请求处理与etcd](../sourceReader/06-apiserver请求处理与etcd.md)（watch 广播，resync 的数据来源）。
 
