@@ -79,7 +79,18 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。两批共 **8 篇**，各一 commit，共修 **10 处真实语义错误 + 补 10+ 处遗漏机制**（旧文档写错/漏写，非行号漂移）。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。三批共 **10 篇**，各一 commit，共修 **14 处真实语义错误/遗漏 + 补 15+ 处机制**（旧文档写错/漏写/标错，非行号漂移）。
+
+## 第三批（续 thinness 序）
+| 篇目 | 加深前 | 加深后 | 修的真实错误 |
+|---|---|---|---|
+| deployment滚动更新 | 189行/滞留782c049 | 213行/✗=0 | **dc.scale/isScalingEvent 路径错**（在 sync.go 非 deployment_controller.go）；补 §3.2 进度超时四分支+LastTransitionTime 特殊处理、§4.1 百分比换算(surge roundUp/unavailable roundDown/双0兜底=1)、§4.5 回滚 |
+| replicaset副本控制 | 238行/0例 | 254行/✗=0 | **§4.3 删除优先级错**：漏 pod-deletion-cost 档、把 rank 档误写成「Ready 晚的优先」；补 §5.1 minReadySeconds availability、§1.3 例子、§1.4 异常 |
+
+## 第三批独有发现
+9. **maxSurge/maxUnavailable 取整方向相反**：surge `roundUp=true`、unavailable `roundUp=false`；两者都解析为 0 时强制 `unavailable=1`（注释明说：防 surge 因 quota 失败时死锁），兜底只落在 unavailable 侧。
+10. **RS 删除排序有 pod-deletion-cost 档**：`ActivePodsWithRanks.Less` 第 4 档按 `pod-deletion-cost` annotation（PodDeletionCost gate）——用户可借此保住特定 Pod；第 5 档是「同节点扎堆多者优先删」（打散副本），旧文档把这档误写成「Ready 晚的优先」。
+11. **Progressing 条件不重置 LastTransitionTime**：`syncRolloutStatus` 在 reason 未变时手动把新条件 transitionTime 换回旧值，只刷 lastUpdateTime——`kubectl rollout status` 靠这个判断是否卡住。
 
 ## 第二批（续 thinness 序）
 | 篇目 | 加深前 | 加深后 | 修的真实错误 |
