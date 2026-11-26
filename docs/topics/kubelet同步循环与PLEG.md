@@ -142,6 +142,27 @@ per-Pod workQueue 的重入队带随机抖动：
 
 ---
 
+### 4.5 podWorker 终止状态机（`podSyncStatus` 的 Is* 谓词，补缺口）
+
+每个 Pod 的终止不是单次操作，而是 `podSyncStatus`（`pod_workers.go` `type podSyncStatus+0`）上的一串时间戳/标志位驱动的状态机。判定全部走 `Is*` 谓词（`pod_workers.go:447~454`）：
+
+| 谓词 | 判据 | 含义 |
+|---|---|---|
+| `IsStarted()` | `!startedAt.IsZero()` | 该 Pod 的 worker 已开始跑过 |
+| `IsWorking()` | `s.working` | 正在执行一轮 SyncPod |
+| `IsTerminationRequested()` | `!terminatingAt.IsZero()` | 收到终止请求（还没真正开始终止） |
+| `IsTerminationStarted()` | `startedTerminating` | 已进入终止流程（开始杀容器） |
+| `IsTerminated()` | `!terminatedAt.IsZero()` | 终止完成（容器已退出） |
+| `IsFinished()` | `s.finished` | worker 可回收 |
+| `IsEvicted()` / `IsDeleted()` | `s.evicted` / `s.deleted` | 驱逐 / 被 API 删除 |
+
+**几个关键复合判据**（`pod_workers.go` 内）：
+- 「已彻底结束」= `IsEvicted() || (IsDeleted() && IsTerminated())`——驱逐直接算结束；API 删除则要等真正终止。
+- 「可以开始下一轮同步」类判定会先看 `IsTerminated()` 短路。
+- 终止流程是**分阶段**的：`IsTerminationRequested` → `IsTerminationStarted` → `IsTerminated`，中间态允许 `SyncTerminatingPod` 介入（杀容器、跑 preStop），最后才 `SyncTerminatedPod` 收尾。
+
+**为什么必须保持分阶段**：容器终止要跑 preStop hook + 优雅宽限期，不能一步到位；状态机把「请求终止」与「终止完成」分开，才能在这两态之间插入清理逻辑而不重复杀。
+
 ## 5. 开发视角：PLEG（容器状态探测）
 
 ### 5.1 两种 PLEG
@@ -171,6 +192,23 @@ Relist(ctx)                                    g.Relist+0
 `plegCh` 长时间无事件（Relist 卡住，如 runtime 不响应）→ kubelet 判 `PLEG is not healthy` → 节点 `Ready` 条件转 False → Pod 被驱逐。这是 runtime 故障的典型表现。
 
 ---
+
+### 5.4 housekeeping——孤儿容器/镜像 GC 的周期（补缺口）
+
+housekeeping 不是 syncLoop 的一部分，而是 `StartGarbageCollection+0`（`kubelet.go:1864`）起的**独立周期线程**：
+
+| 线程 | 周期 | 动作 |
+|---|---|---|
+| container GC | `ContainerGCPeriod` | `kl.containerGC.GarbageCollect` 清死去容器；失败发 `ContainerGCFailed` Warning 事件 |
+| security profile 收集 | `ImageGCPeriod` | `kl.collectSecurityProfiles`（seccomp profile 等，`securityProfileGCManager` 非空才起） |
+| image GC | `ImageGCPeriod` | 按磁盘水位清理未使用镜像（见 [kubelet-image-pull背压](kubelet-image-pull背压.md) §5） |
+| eviction manager | `evictionMonitoringPeriod` | `kl.evictionManager.Start` 观测节点资源压力（`kubelet.go:2004`） |
+
+**两个边界行为（`kubelet.go:1889`）：**
+- `ImageGCHighThresholdPercent == 100` 且 `ImageMaximumGCAge == 0` → **stub 掉 image GC manager**（注释：显式禁用 image GC）。
+- container GC 失败只在第一次和「失败后首次成功」时打日志（`loggedContainerGCFailure` 标志），避免每 2s 刷屏——成功后降级到 `V(4)`，失败恢复才升到 `V(1)`。
+
+**与 PLEG 的关系**：PLEG 负责「发现容器状态变了」（产 event），housekeeping/GC 负责「清理已退出的残留」（孤儿容器、悬空镜像层）——两者独立周期，互不触发。
 
 ## 6. 全链路时序（容器挂掉的自愈）
 
@@ -212,8 +250,8 @@ Relist(ctx)                                    g.Relist+0
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | EventedPLEG 细节 | 未深挖 | CRI 事件订阅与去重未逐行读 |
-| housekeeping | 未深挖 | 孤儿容器/镜像 GC 周期未展开 |
-| podWorker 终止状态机 | 未深挖 | `podSyncStatus` 各 Is* 状态转移未逐行读 |
+| housekeeping | **已补**（§5.4） | containerGC(ImageGCPeriod)/imageGC/eviction 独立周期线程；ImageGCHigh=100+MaxAge=0 禁用 image GC |
+| podWorker 终止状态机 | **已补**（§4.5） | podSyncStatus 8 个 Is* 谓词 + 终止三阶段(Requested→Started→Terminated) |
 | statusManager 上报 | 未深挖 | PATCH apiserver 的批处理/节流未展开 |
 
 ### 7.4 修改联动
