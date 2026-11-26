@@ -79,7 +79,16 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十一批共 **27 次 deepening commit，覆盖 22 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **34 处真实语义错误/遗漏** + 补 **68 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十二批共 **28 次 deepening commit，覆盖 24 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+
+## 第十二批（按未填缺口数排序）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| replicaset副本控制 | 4→1 | §7.5 consistencyStore（StaleControllerConsistency gate，OnWrite 按 RS 维度记 Pod RV 做读己之写）；PodGroup gang 调度集成（MixedSchedulingGroup 防混跑）；清理 minReadySeconds 陈旧标记 |
+
+## 第十二批独有发现
+34. **RS 的 consistencyStore 按 owner 维度记 Pod RV**：podWriteCallback 挂在 RealPodControl.OnWrite，每次建/删 Pod 记 WroteAt({ns,rs.Name}, rs.UID, podGroupResource, pod.ResourceVersion)——按 RS（owner）而非 Pod 维度记录，因为调谐按 RS 触发；用于读己之写判断 informer 是否已观测到。gate 关闭时退化为 NoopConsistencyStore。
+35. **RS 的 gang 调度防混跑**：manageReplicas 创建 Pod 时若活跃 Pod 有的带 SchedulingGroup、有的不带，则发 MixedSchedulingGroup Warning 并 podGroup=nil——否则 PodGroup 永远凑不齐 minCount，gang 调度死锁。注入用 rs.Spec.Template.DeepCopy()，不反写 stored template。
 
 ## 第十一批（按未填缺口数排序，批量清 1-2 缺口的小篇目）
 | 篇目 | 缺口 | 补的机制 |
