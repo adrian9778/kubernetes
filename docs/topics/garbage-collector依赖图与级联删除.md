@@ -179,41 +179,84 @@ owner 删除（带 orphan finalizer）
 
 ---
 
-## 6. 验证与边界
+## 6. 依赖图里的三个微妙机制（补旧版缺口）
 
-### 6.1 代码回核
+### 6.1 `partitionDependents`——按 owner 身份匹配拆分 dependents（**订正旧版**）
+
+`partitionDependents`（**包级自由函数，不是方法**）把某节点的 dependents 拆成两组：
+
+| 组 | 判据 | 用途 |
+|---|---|---|
+| `matching` | 该 dependent 有 ownerRef 与给定 owner 身份匹配（namespace 一致或 owner 是 cluster-scoped，且 UID 相同、kind/apiVersion/name 坐标一致） | 确认「确实是这个 owner 的孩子」 |
+| `nonmatching` | namespace 不匹配，或 UID 相同但坐标不一致（owner 被重建、apiVersion 变了等） | 疑似失效引用，需进一步核查 |
+
+**订正**：旧版把 `partitionDependents` 描述成「区分 blocking / non-blocking dependents」——**不对**。blocking（Foreground 删除里挡住 owner 消失的 dependent）是另一个概念（由 `blockedOwner` / owner 的 `blockOwnerDeletion` 控制）；`partitionDependents` 拆的是「owner 身份是否匹配」。
+
+**它在哪些点被调用：**
+- `processGraphChanges` 处理 ADD/UPDATE 时：`partitionDependents(existingNode.getDependents(), observedIdentity)` 取出 `potentiallyInvalidDependents` 复核。
+- 处理 DELETE 时（`processGraphChanges` 内两处）：按被删身份拆出 matching / nonmatching，决定谁进删除队列、谁的引用要摘。
+
+### 6.2 `getAlternateOwnerIdentity`——owner 被重建后的身份对齐（旧版遗漏）
+
+**场景**：一个 owner 被删除又立刻重建（同名，但 **UID 变了**）。此时 dependent 上的 `ownerRef.UID` 还指着旧 UID，而 `apiVersion/kind/name` 指向的是新对象。GC 要判断「这个 dangling 引用到底该删，还是该迁移到新 owner」。
+
+`getAlternateOwnerIdentity(deps, verifiedAbsentIdentity)`（`graph_builder.go` · `getAlternateOwnerIdentity+0`）在确认旧 owner 确实不存在后，在 dependents 的 ownerRefs 里**找同一 UID 但坐标不同的「替身身份」**：
+
+- 只看 `ownerRef.UID == verifiedAbsentIdentity.UID` 的引用。
+- 跳过与已确认不存在身份**完全一致**的引用。
+- **cluster-scoped 特殊处理**：若已确认不存在的身份是 cluster-scoped（`Namespace` 为空），且替身的 apiVersion/kind 相同，则把替身的 namespace 清空（避免把 cluster-scoped owner 误当 namespaced）。
+- 用 `referenceLessThan`（按 `kind → apiVersion → namespace → name → uid` 字典序）排序，取「第一个替身」或「第一个排在已确认身份之后的替身」返回。
+
+**意义**：这让 GC 在 owner 重建的场景下，能把 dependent 的引用**对齐到正确的替身身份**，而不是简单粗暴判 dangling 删掉——避免「删了重建的同名 owner，其孩子被误删」。
+
+### 6.3 `absentOwnerCache`（`ReferenceCache`）——防重复判 dangling（订正旧版「uid_cache」）
+
+- 类型 `ReferenceCache`（`uid_cache.go`）：包一层 `lru.Cache`，`Add`/`Has` 按 `objectReference` 存取，容量 500（`graph_builder.go` · `NewDependencyGraphBuilder+0` 内 `NewReferenceCache(500)`）。
+- **GraphBuilder 与 GC 共享同一个 `absentOwnerCache`**（`graph_builder.go` · `GraphBuilder` 字段注释、`GetGraphResources` 返回三件套之一）：
+  - GraphBuilder 在处理 DELETE、确认某身份的对象真的没了时，`absentOwnerCache.Add(deletedIdentity)`（`processGraphChanges` 内三处调用点）。
+  - GC 在 `gc.isDangling+0` 里先查缓存：`absentOwnerCache.Has(key)` 命中 → 直接断定 owner 不存在（`:386`、`:396` 两级：先按 cluster 身份查，再按补上 item.namespace 查）；只有在缓存未命中、需要真正去查 apiserver/uid 之后，才 `Add`（`:434`、`:449`）。
+- **为什么必须保持**：dangling 判定要「owner 的 UID 查不到」，这要发 apiserver 请求。没有这个共享缓存，同一批 dependents 会反复为同一个已消失 owner 发查询——缓存让「这个 owner 确实没了」这个结论在 GraphBuilder 和 GC 之间复用，且 LRU 有界防膨胀。
+- **订正**：旧版缺口写「`uid_cache.go` 防重复删除的 UID 缓存」——**不准确**。它缓存的是「已确认不存在的 owner 身份」，用途是**避免重复的 dangling 判定查询**，不是「防重复删除」。
+
+---
+
+## 7. 验证与边界
+
+### 7.1 代码回核
 
 本专题所有「符号+偏移」均在 HEAD `6bf0bfd` 上复核：
-- `GarbageCollector+0`（garbagecollector.go:61）、`NewGarbageCollector+0`（:80）、`Run+0`（:129）
+- `garbagecollector.go`：`GarbageCollector+0`（61）、`NewGarbageCollector+0`（80）、`Run+0`（129）
 - `processAttemptToDeleteWorker+0`（:294）、`attemptToDeleteWorker+0`（:319）、`attemptToDeleteItem+0`（:500）、`classifyReferences+0`（:461）、`isDangling+0`（:380）、`orphanDependents+0`（:680）、`processAttemptToOrphanWorker+0`（:728）、`attemptToOrphanWorker+0`（:746）
-- `deleteOwnerRefJSONMergePatch+0`（patch.go:109）
-- `GraphBuilder+0`（graph_builder.go:82）、`NewDependencyGraphBuilder+0`（:141）、`gb.Run+0`（:391）、`gb.addDependentToOwners+0`（:450）、`gb.insertNode+0`（:547）、`gb.processGraphChanges+0`（:710）、`gb.processTransitions+0`（:675）
+- `patch.go`：`deleteOwnerRefJSONMergePatch+0`（109）
+- `graph_builder.go`：`GraphBuilder+0`（82）、`NewDependencyGraphBuilder+0`（141）、`gb.Run+0`（:391）、`gb.addDependentToOwners+0`（:450）、`gb.insertNode+0`（:547）、`gb.processGraphChanges+0`（:710）、`gb.processTransitions+0`（:675）
+- `partitionDependents`（graph_builder.go 自由函数，895）、`getAlternateOwnerIdentity`（960）、`ReferenceCache`（uid_cache.go:24）
 - `hasDeleteDependentsFinalizer+0`（:623）、`hasOrphanFinalizer+0`（:627）、`hasFinalizer+0`（:631）、`startsWaitingForDependentsDeleted+0`（:638）、`startsWaitingForDependentsOrphaned+0`（:644）
 
-### 6.2 生产实测
+### 7.2 生产实测
 
 **未实测** `[待运行验证]`。三种策略的实际时序、Foreground 同步等待窗口、dangling 判定的 UID cache 行为均为代码推断，未在真实集群观测删除时序。
 
-### 6.3 已知缺口
+### 7.3 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| blocking vs non-blocking dependent | 未深挖 | `partitionDependents`（graph_builder.go:895）区分 blocking dependents 的细节未读 |
-| uid_cache | 未深挖 | `uid_cache.go` 防重复删除的 UID 缓存未展开 |
-| 跨命名空间 owner 判定 | 未深挖 | cluster-scoped owner 的 namespace 处理未读 |
+| owner 身份匹配拆分 | **已订正+补**（§6.1） | `partitionDependents` 拆的是 owner 身份匹配（非 blocking），blocking dependent 是另一概念 |
+| absentOwnerCache | **已订正+补**（§6.3） | `ReferenceCache` 缓存「已确认不存在的 owner 身份」，避免重复 dangling 查询（非防重复删除） |
+| owner 重建身份对齐 | **已补**（§6.2） | `getAlternateOwnerIdentity` + cluster-scoped namespace 清空处理 |
 | 动态资源（CRD）GC | 未深挖 | CRD 资源的 GC 监视器动态注册未展开 |
 
-### 6.4 修改联动
+### 7.4 修改联动
 
-- 改依赖图装配 → `processGraphChanges`/`addDependentToOwners`，同步本文 §2。
+- 改依赖图装配 → `processGraphChanges`/`addDependentToOwners`/`partitionDependents`，同步本文 §2、§6.1。
 - 改删除策略判定 → `attemptToDeleteItem`，同步 §3.2。
 - 改孤儿化 → `orphanDependents`/`deleteOwnerRefJSONMergePatch`，同步 §4.3。
+- 改 dangling 判定/缓存 → `isDangling`/`absentOwnerCache`/`getAlternateOwnerIdentity`，同步 §6.2、§6.3。
 
 **关联文档：** [15-garbage-collector垃圾回收](../sourceReader/15-garbage-collector垃圾回收.md)（GC 全貌）、[12-deployment控制器](../sourceReader/12-deployment控制器.md)（Deployment→RS→Pod 依赖链）、[08-controller副本控制](../sourceReader/08-controller副本控制.md)（ReplicaSet）。
 
-### 6.5 基准同步核对（`6bf0bfd`，2026-11-26）
+### 7.5 基准同步核对（`6bf0bfd` → HEAD `95f66635edf`，2026-11-26）
 
-GC 包（`pkg/controller/garbagecollector/`）在本轮漂移区间**零改动**，本文档结论与锚点无需改写。用 MCP `codegraph_explore` 抽查关键锚点，定义行与本文档记录**逐一吻合**：
+GC 包（`pkg/controller/garbagecollector/`）从 `6bf0bfd` 到当前 HEAD `95f66635edf` **零改动**（区间内非 docs 代码 0 文件变更），本文档结论与锚点无需改写。当前 HEAD 上 grep 复核关键锚点，定义行与本文档记录**逐一吻合**：
 
 | 锚点 | 文件 | def 行 |
 |---|---|---|
