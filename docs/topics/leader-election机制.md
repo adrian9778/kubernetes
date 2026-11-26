@@ -351,12 +351,35 @@ MultiLock.Get(ctx)（+0）
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| `tryCoordinatedRenew` | 未深挖 | `Coordinated` 模式（apiserver election controller 决定 holder，KEP-6361）未展开，定义在 `tryCoordinatedRenew` `+0` |
+| `tryCoordinatedRenew` | **已补**（见上文 Coordinated 模式节） | Coordinated 下 holder 由 apiserver election controller 决定，leader 只续约；`PreferredHolder != ""` = end of term 主动让位 |
 | 恢复期间 metrics/事件细节 | 未逐行读 | `leaderOff`/`leaderOn`/`slowpathExercised` 的指标口径未展开（见 `metrics.go`） |
 | 生产 leader 切换观测 | `[待运行验证]` | 未在真实多副本集群观测 lease 切换与写门行为 |
 | Recovery deadline 行为 | `[待运行验证]` | `RecoveryConfig.RecoveryDeadline` 的实际取值与组件默认配置未核对 |
 
-### 3.3 修改联动清单、源码索引与关联文档
+### tryCoordinatedRenew——Coordinated 模式（KEP-6361，补缺口）
+
+Coordinated 模式下 holder 由 **apiserver 的 election controller 决定**，leader 侧只做「续约」不做「抢锁」。`tryCoordinatedRenew+0`（`leaderelection.go:669`，**ALPHA**）：
+
+```text
+tryCoordinatedRenew(ctx)
+├── 1. lock.Get(ctx) 取 electionRecord
+│     └── NotFound → return false（锁还没被 controller 建）
+├── 2. 更新 observedRecord/observedRawRecord；判断租约是否过期
+│     hasExpired = obsTime + LeaseDuration < now → return false
+├── 若 !IsLeader() → return false（租约被别人持有且未过期）
+├── 2b. PreferredHolder != "" → "end of term"，return false（不再续约，主动让位）
+├── 3. IsLeader() → 保留原 AcquireTime/LeaderTransitions/Strategy + slowpathExercised 指标
+│     否则 → 把 LeaderTransitions 计数加一
+└── lock.Update(record) → 成功 return true
+```
+
+**三个必保持的语义：**
+1. **`PreferredHolder != ""` = end of term**：apiserver controller 把 `PreferredHolder` 设成它想交给的候选者后，当前 holder **主动停止续约**让位（`:713~722`）。注释特别警告：不能直接删锁（不是所有 controller 都兼容），必须确保锁保护的关键路径代码全部跑完再释放，否则会出现两个进程同时操作关键路径。
+2. **续约保留原 AcquireTime/LeaderTransitions**（`:728~730`）——续约不是重新获选，所以获选时间不变、leader 迁移计数不增；只有真正换人时才把 LeaderTransitions 计数加一（`tryCoordinatedRenew+65`）。
+3. **与 `tryAcquireOrRenew` 的分工**：`config.Coordinated` 为 false 走老路径 `tryAcquireOrRenew`（自己抢+续），为 true 走 `tryCoordinatedRenew`（只续，抢锁交给 apiserver controller）。两者互斥，由 `lec.Coordinated` 决定（`:101`、`:362`、`:394`）。
+- **`Recovery` 与 Coordinated 互斥**（`:197` 注释：Recovery is not supported together with Coordinated）。
+
+## ### 3.3 修改联动清单、源码索引与关联文档
 
 **改动这块前必查：**
 - 改 `tryAcquireOrRenew` → 同步 `acquire`/`renew`/`renewWithRecovery` 三处调用，以及 `tryRecover` 是否需要镜像改动（两者快/慢路径相似但语义不同）。
