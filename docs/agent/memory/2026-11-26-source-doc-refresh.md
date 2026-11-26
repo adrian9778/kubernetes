@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。本轮 4 篇，各一 commit，共修 **5 处真实语义错误**（旧文档写错，非行号漂移）。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。本轮 5 篇，各一 commit，共修 **5 处真实语义错误 + 补 3 处遗漏机制**（旧文档写错/漏写，非行号漂移）。
 
 ## 基准核对
 - 文档基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`；当前 HEAD `95f66635edfbfdd8778a63cfb44557105a2e7432`。
@@ -93,6 +93,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 | kubelet-volume-manager | 188行/0锚/0例 | 286行 | **reconcile 循环已变**：`readyToUnmount` 门控 + `reconstructVolumes` + `cleanOrphanVolumes` + 节点状态回填；`reconciler_common` 六函数行号整体下移 |
 | CRD-conversion-webhook | 180行/0锚/0例 | 267行 | **路径错**（`customresource/`→`conversion/`）；**None 策略语义错**（无结构比较，nopConverter 原样返回）；**safe 包装语义错**（仅 webhook 路径 DeepCopy） |
 | conntrack与ServiceCIDR | 167行/0锚/0例 | 269行 | **只清 UDP**（旧版未提，最致命）；**ipvs 的 OnServiceCIDRsChanged 也是 no-op**（旧版说 ipvs 才用 ServiceCIDR，实际仅 nftables） |
+| informer-resync机制 | 292行/14处行号 | 342行/0行号 | 漏 `resyncCheckPeriod` 动态调整「未启动=下调 checkPeriod 重算所有 listener」分支；补三 goroutine 背压 + isInInitialList 语义；14 处 `.go:行号` 全转符号+偏移 |
 
 ## 本轮独有发现
 1. **conntrack 清理只处理 UDP**：`CleanStaleEntries` 在 service 侧（`Protocol()!=UDP` skip）与 entry 侧（`Forward.Protocol!=IPPROTO_UDP` skip）双重过滤。TCP 靠 conntrack 自身超时。旧文档完全没提协议限制，是最危险的误导。
