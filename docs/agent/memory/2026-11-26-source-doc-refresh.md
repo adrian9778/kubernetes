@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十八批共 **45 次 deepening commit，覆盖 27 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 按 topic 去重核对；本 session 新增/加深，此前 0 漂移）（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十九批共 **46 次 deepening commit，覆盖 28 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 按 topic 去重核对；本 session 新增/加深，此前 0 漂移）（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
 
 ## 第十二批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
@@ -127,6 +127,16 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 | 设备插件注册与Allocate | 1→0 | CDI 设备（makeCDIDevices 只传 Name，与 makeDevices 分工 devices vs cdi_devices 字段） |
 | CRD建立与懒分发 | 1→0 | CRD validation schema（OpenAPIV3Schema 先转 structural schema，PreserveUnknownFields=false 才 PruneDefaults） |
 | kubelet探针机制 | 表格 | 更新 container-bound 缺口标记（§3.3 上轮已补，漏改表格） |
+
+## 第十九批（扫尾，剩余 1-2 缺口篇目）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| api-server | 1→0 | §8.5 OpenAPI v2/v3 双轨（DefaultOpenAPIConfig/DefaultOpenAPIV3Config，共用 getOpenAPIDefinitions；v3 无 ProtocolList、Definitions 构造期物化） |
+| kubelet探针机制 | 表格 | 更新 container-bound 缺口标记（§3.3 上轮已补、漏改表格） |
+
+## 第十九批独有发现
+52. **apiserver 同时维护 OpenAPI v2/v3 双轨**：DefaultOpenAPIConfig（v2，openapicommon.Config，有 ProtocolList=["https"]，Definitions 惰性）与 DefaultOpenAPIV3Config（v3，OpenAPIV3Config，无 ProtocolList，Definitions 构造期物化）——两者共用同一份 getOpenAPIDefinitions，描述同一套 API 只是序列化成不同版本。v3 是当前主推（CRD OpenAPI 发布走 v3）。
+53. **ApplyTo 同时接收 v2/v3 两套 OpenAPI Config**：认证等中间件注册对两套 spec 都生效——改认证相关 OpenAPI 时两套都要顾。
 
 ## 第十八批独有发现
 49. **CRD OpenAPIV3Schema 不直接校验**：先经 `structuralschema.NewStructural` 转成结构化 schema（每节点确定类型），`PreserveUnknownFields=false`（默认）才 DeepCopy+PruneDefaults 剪掉无法表达的 default——这是 CR 剪裁/默认化/校验与 OpenAPI 发布的共同底座。
