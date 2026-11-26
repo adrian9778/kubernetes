@@ -79,7 +79,18 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。八批共 **20 篇**，各一 commit，共修 **24 处真实语义错误/遗漏 + 补 44 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。九批共 **22 篇**，各一 commit，共修 **27 处真实语义错误/遗漏 + 补 50 处机制**。
+
+## 第九批（按未填缺口数排序）
+| 篇目 | 缺口 | 修的真实错误/补的机制 |
+|---|---|---|
+| conntrack与ServiceCIDR | 5→3 | §2.4 flowKey 9 元组去重键（Forward 5 + Reverse 4，`#` 拼接）；§3.2 nftables serviceCIDRs 消费（clusterIPsCheckChain drop 未分配 ClusterIP，双栈各持一份） |
+| scheduler过滤打分框架 | 6→4 | §3.6 parallelize 池（DefaultParallelism=16，chunkSize=max(1,min(√n,n/parallelism+1)))；§3.7 TotalScore 最大堆 O(n) 建堆。**订正**：平局打破是堆比较器比 Randomizer 字段，非「Pop 时 rand.Int」——同步修 §0.2/§3.2/时序图三处 |
+
+## 第九批独有发现
+25. **scheduler 并行度有上限**：`DefaultParallelism=16`，`chunkSize=max(1,min(√n, n/parallelism+1))`，`workers=min(chunks,parallelism)`——节点少时不开满 16 个 worker，不空转。
+26. **选节点是最大堆而非排序数组**：`NewSortedScoredNodes` 直接把切片当堆 `heap.Init`（O(n)），`Pop` 取最高分；平局在 `nodeScoreHeap.Less` 里比 `Randomizer` 字段（打分阶段预算好的值），旧文档「Pop 时 rand.Int」是脑补。
+27. **conntrack flowKey 带全 9 元组**：Forward 5 字段 + Reverse 4 字段 `#` 拼接——只按 frontend 匹配会误删别的连接，必须带上 reply 方向才能唯一定位一条流。
 
 ## 第八批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
