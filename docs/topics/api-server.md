@@ -572,7 +572,7 @@ proxyHandler.ServeHTTP(w, req)
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | 认证 authenticator 各 provider 细节 | **已补**（§8.4） | client-cert(x509.NewDynamic)/OIDC/SA(legacy+JWT)/anonymous 逐个 append 后 union.New 串联；anonymous 必须用 NewFailOnError |
-| RBAC authorizer 决策细节 | 未深挖 | role/clusterrole 聚合、通配符匹配未展开 |
+| RBAC authorizer 决策细节 | **已补**（见 RBAC 节） | 聚合由 clusterroleaggregation controller 做（非 authorizer）；按 selector 收集 PolicyRule 去重后 server-side apply；strategy.go 只校验 label selector |
 | OpenAPI 生成 | 未深挖 | schema 聚合与 v2/v3 差异未读 |
 | watch cache 一致性 | **已链接**（[etcd-watch链路](etcd-watch链路.md)） | 专篇讲透容量自适应/bookmark/起始 RV，本篇不重复 |
 | CRD establish controller | **已链接**（[CRD建立与懒分发](CRD建立与懒分发.md)） | 专篇讲透置 Established 条件，本篇不重复 |
@@ -589,7 +589,7 @@ proxyHandler.ServeHTTP(w, req)
 | service-account（JWT） | 走 `jwtAuthenticators`，由 `authenticator.WrapAudienceAgnosticToken(apiAudiences, tokenunion.NewFailOnError(jwtAuthenticators...))` 包装 | 绑定 SA token（projected），按 audience 校验；`NewFailOnError` 正确处理空切片 |
 | anonymous | `anonymous.NewAuthenticator(config.Anonymous.Conditions)` | 匿名（带条件） |
 
-**装配规则（关键，`config.go:231~246`）：**
+**装配规则（关键，`pkg/kubeapiserver/authenticator/config.go` · `New` 内）：**
 ```text
 若 authenticators 为空：
   Anonymous.Enabled → 只返回 anonymous authenticator
@@ -609,7 +609,29 @@ proxyHandler.ServeHTTP(w, req)
 
 > 另两个缺口已有专篇，直接引用不重复：**watch cache 一致性 / bookmark** 见 [etcd-watch链路](etcd-watch链路.md)（§3.2 容量自适应、§2.4 bookmark、§2.2 起始 RV 三分支）；**CRD establish controller** 见 [CRD建立与懒分发](CRD建立与懒分发.md)（§4 establish 控制器置 Established 条件）。
 
-### 8.5 修改联动
+### RBAC authorizer 决策细节（补缺口）
+
+RBAC 的 **role/clusterrole 聚合不在 authorizer 里，而是由独立控制器 `clusterroleaggregation` 做**（订正：旧文档把它算在 authorizer 侧）：
+
+```text
+ClusterRoleAggregationController.syncClusterRole+0（pkg/controller/clusterroleaggregation/）
+├── sharedClusterRole.AggregationRule == nil → return（非聚合角色不处理）
+├── for selector in AggregationRule.ClusterRoleSelectors:
+│     ├── LabelSelectorAsSelector → clusterRoleLister.List(selector)  按 label 选出被聚合的 ClusterRole
+│     ├── sort byName（保证结果确定）
+│     └── for 每个 ClusterRole（跳过自己 Name==shared.Name）：
+│              for rule in Rules: if !ruleExists(newPolicyRules, rule) → 追加（去重）
+└── applyClusterRoles → server-side apply（toApplyPolicyRules）
+```
+
+- **聚合是「收集 PolicyRule 去重后 apply 回被聚合的 ClusterRole」**：`AggregationRule.ClusterRoleSelectors` 按 label 选源角色，把它们的 Rules 去重合并，再写回 `AggregationRule` 所在的 ClusterRole。
+- **去重靠 `ruleExists+0`** 逐条比对 PolicyRule——相同 verb/resource/APIGroup 只保留一条。
+- **`strategy.go` 只做校验**：`hasInvalidLabelValueInLabelSelector+0`（`pkg/registry/rbac/clusterrole/strategy.go` · `hasInvalidLabelValueInLabelSelector+0`）只校验 AggregationRule.ClusterRoleSelectors 的 label selector 合法性，**不做聚合**——这是「校验在 registry、聚合在 controller」的职责切分。
+- **通配符**：RBAC 的 `*`（如 `resources: ["*"]`）在 authorizer 匹配时按字面通配处理；聚合阶段只是原样搬运 PolicyRule，不展开通配符。
+- **与认证的分工**：SA token 解决「我是谁」（认证，见 §8.4 authenticator 节），RBAC 解决「我能干啥」（授权）——authorizer 拿认证出的 user/groups 去匹配 RoleBinding→Role 的 PolicyRule。
+
+## 8.5 修改联动
+
 
 改动这些前必查：
 - 改中间件顺序 → `DefaultBuildHandlerChain`（config.go），同步本文 §3。
