@@ -137,9 +137,9 @@ kubectl api-resources
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | aggregated discovery ETag 缓存 | **已补**（§6.4） | cache.Load 未命中才重算；ETag 只对 JSON 做 SHA（不同 Accept 同 etag），靠 Vary: Accept 防串缓存；出错 etag 置空串降级 |
-| OpenAPI schema 合并 | 未深挖 | 多 API group 的 schema 合并（builder/merge.go）未读 |
+| OpenAPI schema 合并 | **已补**（见 OpenAPI 合并节） | MergeSpecs 内置优先、CRD 间不查冲突（naming controller 保证）、只深拷贝 Paths/Definitions/Parameters |
 | storageversionhash | **已补**（§6.5） | sha256(group/version/kind) 取前 8 字节 base64；碰撞估算 2.7e-12；代码标注非稳定契约 |
-| CRD OpenAPI 发布 | 未深挖 | apiextensions openapi controller 的发布循环未读 |
+| CRD OpenAPI 发布 | **已补**（同节） | sync 以 Established 为门槛；specCache.update 含 ETag 去重；regenerationCounter 分 add/update/remove |
 
 ### 6.4 aggregated discovery 的 ETag 缓存（补缺口）
 
@@ -176,7 +176,48 @@ StorageVersionHash(group, version, kind)
 - **用途**：客户端（HPA、webhook 等）判断两个 APIResource 是否同一存储对象类型，不必依赖可变的 group/version 字符串。
 - **WARNING（代码注释原文）**：`this function is subject to change. Clients shouldn't depend on this function.`——内部辅助，非稳定契约。
 
-### 6.6 修改联动
+#### 6.6 OpenAPI schema 合并（`apiextensions/.../builder/merge.go`，补缺口）
+
+CRD 的 OpenAPI spec 要和内置 API 的 spec 合并成一个对外文档。`MergeSpecs+0`：
+
+```text
+MergeSpecs(staticSpec, crdSpecs...) → *spec.Swagger
+├── 浅拷贝 staticSpec，但 Paths/Definitions/Parameters 深拷贝（这三个要改）
+├── crdSpec = &Swagger{}
+│     └── for s in crdSpecs: mergeSpec(crdSpec, s)   先把所有 CRD 合成一个
+│           ↑ 注释：不检查冲突，因为 naming controller 已保证用户 CRD 间不冲突
+└── aggregator.MergeSpecsIgnorePathConflictRenamingDefinitionsAndParameters(static, crdSpec)
+      ↑ 注释：static spec 优先级最高，防止用户 CRD 覆盖内置 apiextensions API
+```
+
+**三个必保持的语义：**
+1. **内置 API 优先**：合并时 static（内置 apiextensions）spec 冲突时胜出，用户 CRD 不能覆盖内置路径/定义。
+2. **CRD 之间不查冲突**：`mergeSpec(crdSpec, s)` 无条件合并，因为 naming controller 已保证 CRD 间命名不撞。
+3. **只深拷贝要改的三个字段**（Paths/Definitions/Parameters），其余浅拷贝共享——减少分配。
+- v3 版本另有 `MergeSpecsV3+0` / `mergeSpecV3+0`，结构对偶。
+
+#### 6.7 CRD OpenAPI 发布循环（`apiextensions/.../openapi/controller.go`，补缺口）
+
+CRD 的 OpenAPI spec 由一个独立 controller 维护并发布到 OpenAPIService：
+
+```text
+Controller.sync(name)                                controller.go:204
+├── crd = crdLister.Get(name)
+├── NotFound 或 !IsCRDConditionTrue(crd, Established)：
+│     ├── specsByName 里没有 → return nil（无事可做）
+│     └── 否则 delete(specsByName, name) + updateSpecLocked()   ← CRD 被删/未 established，摘掉其 spec
+├── specsByName 已有该 CRD → s.update(crd)
+│     ↑ specCache.update 含 ETag：spec 没变（同 ETag）→ noop
+└── 否则 specsByName[crd.Name] = createSpecCache(crd) + updateSpecLocked()
+      regenerationCounter{reason: add/update/remove}   ← 记录增/改/删三类原因
+```
+
+- **发布门槛是 `Established` 条件**：CRD 没到 established（见 [CRD建立与懒分发](CRD建立与懒分发.md) §4 establish 控制器）就不发布其 OpenAPI——与 CR storage 的懒安装门槛一致。
+- **ETag 去重**：`specCache.update` 算 ETag，同 ETag 的更新是 noop，避免无谓重生成。
+- **增删改三分类指标**：`regenerationCounter` 按 `add`/`update`/`remove` 分档，可观测 CRD OpenAPI 重生成频率。
+
+### 6.8 修改联动
+
 
 - 改 discovery 层级 → `rootAPIsHandler`/`APIGroupHandler`/`APIVersionHandler`，同步本文 §2。
 - 改聚合 discovery → `resourceDiscoveryManager`，同步 §2.4。
