@@ -234,10 +234,31 @@ updatedDesiredNodeCounts(ctx, ds, nodeList, nodeToDaemonPods)     dsc.updatedDes
 |---|---|---|
 | syncNodes 全文 | **已补**（§3.3） | burstReplicas 上限 + expectations 先行 + slow-start 批量创建 + 节点亲和注入 |
 | updatedDesiredNodeCounts | **已补**（§5.3） | 按符合准入节点数算 + UnavailableCount/SurgeCount + 双 0 兜底 unavailable=1 |
-| OnDelete 更新 | 未深挖 | 手动删除触发的更新路径未展开 |
+| OnDelete 更新 | **已补**（见 OnDelete 节） | updateDaemonSet 的 case OnDelete 是空分支；靠 manage 对账+手动删除触发新模板重建；仍受 expectations 门控、仍跑 cleanupHistory |
 | 历史清理 | 部分补（§5.2） | cleanupHistory 定位（缺口表原写 357 有误，实为 356）+ revisionHistoryLimit 语义；逐行清理顺序未展开 |
 
+#### 7.3.1 OnDelete 更新路径（补缺口）
+
+`dsc.updateDaemonSet+0` 的策略分派（`daemon_controller.go:979~989`）：
+```text
+updateDaemonSet(ctx, ds, nodeList, hash, key, old)
+├── manage(ctx, ds, nodeList, hash)            ← 先做「每节点一个 Pod」的对账
+├── if expectations.SatisfiedExpectations(key):  ← 上轮 create/delete 已被 informer 观测到
+│     switch ds.Spec.UpdateStrategy.Type:
+│       case OnDelete:        （空分支——什么都不做）
+│       case RollingUpdate:   rollingUpdate(ctx, ds, nodeList, hash)
+└── cleanupHistory(ctx, ds, old)                 ← 无论哪种策略都清理旧 revision
+```
+
+**OnDelete 的三个必保持语义：**
+1. **`case OnDelete` 是空分支**——不做任何主动替换。旧 Pod 继续跑旧版本，只有当 Pod 被**手动删除**时，`manage` 的对账才发现「该节点缺 Pod」→ `syncNodes` 用**当前（新）模板**重建，于是那个节点被更新。这就是「OnDelete = 删一个更一个」的落地。
+2. **仍受 expectations 门控**：即使 OnDelete，也要等 `SatisfiedExpectations` 为真才处理——防止上一轮建/删还没被 informer 观测到就又动手。
+3. **cleanupHistory 照常执行**：OnDelete 也会按 `revisionHistoryLimit` 清理旧 ControllerRevision（`:991`），不是 RollingUpdate 专属。
+
+> 对照 RollingUpdate（§5）：RollingUpdate 主动按 maxSurge/maxUnavailable 推进；OnDelete 把推进的主动权交给用户的手动删除动作，控制器只负责「删掉的节点用新模板补回」。
+
 ### 7.4 修改联动
+
 
 - 改准入判定 → `nodeShouldRunDaemonPod`/`podsShouldBeOnNode`，同步本文 §4。
 - 改亲和注入 → `ReplaceDaemonSetPodNodeNameNodeAffinity`，同步 §4.3。
