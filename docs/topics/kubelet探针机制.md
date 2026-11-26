@@ -424,11 +424,11 @@ flowchart TD
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| HTTP/TCP/exec/gRPC 探测器内部实现 | **已补**（§8.4） | HTTP 每次新建 client.Timeout=timeout+h2c 变体；TCP 只建连不发包；exec/gRPC 超时在 CRI 侧 |
+| HTTP/TCP/exec/gRPC 探测器内部实现 | **已补**（§3.4） | HTTP 每次新建 client.Timeout=timeout+h2c 变体；TCP 只建连不发包；exec/gRPC 超时在 CRI 侧 |
 | `ContainerScopedProbes` gate 默认值与成熟度 | `[源码未确认]` | 已确认 gate 名与装配点（`newProbeManager`），但未核对该 gate 当前 default/off 状态与版本说明，见未决项 |
 | container-bound 路径的 `startProbesLocked`/`ensureWorkerLocked`/`onStartupSucceeded`/`onWorkerExit` 内部 | 未深挖 | 已确认定义行与职责（worker 建/停、startup 交棒、退出回收），函数体未逐行展开 |
 | container-bound 与 pod 级路径的行为差异边界 | 未深挖 | 两路径对 `UpdatePodStatus` 的实现不同（container-bound 直接读缓存，pod 级走继承纠偏），完整等价性未逐分支比对 |
-| 探针指标 | **已补**（§8.5） | ProberResults Counter/ProberDuration Histogram 按 result 分档；告警看增速非绝对值 |
+| 探针指标 | **已补**（§3.5） | ProberResults Counter/ProberDuration Histogram 按 result 分档；告警看增速非绝对值 |
 | 生产探针观测 | `[待运行验证]` | 未在真实集群观测探针触发频率、kubelet 重启场景与容器重启 |
 | 优雅终止窗口的 readiness 时序 | `[待运行验证]` | 「readiness 在终止期继续」的可见效果未实测 |
 
@@ -437,7 +437,53 @@ flowchart TD
 1. `ContainerScopedProbes` 与 `ChangeContainerStatusOnKubeletRestart` 在 `6bf0bfd51d7` 的**默认开启状态与阶段**未逐字核对（`pkg/features/kube_features.go` 中仅确认 gate 名与注册项存在），文档因此不写死「默认开/关」，只描述「开启时走 container-bound 路径」。
 2. container-bound 路径在 **worker 退出后、容器真正拆除前**的结果保留窗口，以及 `CleanupPods` 的指标 series 删除（`deleteMetricSeries`）具体触发时机未逐行核实。
 
-### 8.4 各探测器的连接/超时细节（补缺口）
+### 3.3 container-bound 路径的 worker 生命周期（补缺口）
+
+container-bound 路径有 4 个关键函数驱动 probe worker 的建/停/交棒（`container_bound_manager.go`）：
+
+**① `startProbesLocked+0`——container 换实例时的入口**
+```text
+startProbesLocked(ctx, target, adopted)
+├── ck = {podUID, containerName}; 若旧 containerID ≠ 新 → removeResults(oldID)
+├── evictStaleWorkersLocked(...)                       清掉绑到旧 container 的残留 worker
+├── containers[ck] = target.containerID                更新 container 实例映射
+└── 若有 StartupProbe 且 startup 未成功：
+      ensureWorkerLocked(StartupProbe) → return         ← 门控：startup 没过就不起 ready/liveness
+    否则 ensureWorkerLocked(Readiness) + ensureWorkerLocked(Liveness)
+```
+
+**② `ensureWorkerLocked+0`——建/复用 worker（带去重与防覆盖）**
+```text
+ensureWorkerLocked(ctx, probeType, target, adopted)
+├── spec = probeSpec(probeType, container); nil → return（该类型没配探针）
+├── key = {podUID, containerName, probeType}
+├── workers[key] 已存在：
+│     同 containerID → return（start hook 与 reconcile 都会到这，去重）
+│     不同 containerID → stopWorkerLocked(key, w)    ← 注释：绝不能静默覆盖绑到别的 container 的槽位
+├── cached 结果是 terminal → 不再 re-probe（已终判）
+└── 否则起 worker
+```
+
+**③ `onStartupSucceeded+0`——startup 交棒给 ready/liveness**
+```text
+onStartupSucceeded(w)
+├── workers[key={pod.UID,container.Name,StartupProbe}] != w → return   ← 在飞时 container 被停/换
+└── ensureWorkerLocked(Readiness) + ensureWorkerLocked(Liveness)   ← 交棒
+```
+
+**④ `onWorkerExit+0`——退出回收（带槽位重分配保护）**
+```text
+onWorkerExit(w)
+├── workers[key] == w → delete(workers, key)   ← 槽位没被更新实例接管才删
+└── 取消的探针可能在 teardown 删掉缓存结果后才结束 → 只在 container 实例仍被跟踪时保留终态结果
+```
+
+**三个必保持的语义：**
+1. **startup 门控 ready/liveness**：startup 没成功前不起 ready/liveness worker，避免容器还在启动期就被 liveness 误杀。
+2. **worker 槽位绝不静默覆盖**：`ensureWorkerLocked` 遇到绑到**不同 containerID** 的旧 worker 时先 `stopWorkerLocked` 再建，防止新容器复用旧容器的探针状态。
+3. **退出回收有槽位保护**：`onWorkerExit` 只在 `workers[key]==w` 时删——若槽位已被更新实例接管，退出回调不误删新 worker 的槽位。
+
+### 3.4 各探测器的连接/超时细节（补缺口）
 
 四类探测器都走 `probe.ProbeDialer()` 这一个拨号器（统一超时/网络栈），差别在上层协议：
 
@@ -452,7 +498,7 @@ flowchart TD
 - **超时是 client 级**（`http.Client.Timeout`），覆盖连接+发请求+读响应全程——所以 HTTP 探针的 `timeoutSeconds` 是整次探测的上限，不是单阶段。
 - **`followNonLocalRedirects`** 决定 3xx 是否跟随（`New+0` / `NewWithTLSConfig+0` 的入参），默认不跟随非本地重定向，避免探针被重定向到别处误判成功。
 
-### 8.5 探针指标（`pkg/kubelet/prober/probe_result.go`，补缺口）
+### 3.5 探针指标（`pkg/kubelet/prober/probe_result.go`，补缺口）
 
 三个指标的定义与采集口径（`recordProbeResult` 内，按结果分支）：
 
