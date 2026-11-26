@@ -426,7 +426,7 @@ flowchart TD
 |---|---|---|
 | HTTP/TCP/exec/gRPC 探测器内部实现 | **已补**（§3.4） | HTTP 每次新建 client.Timeout=timeout+h2c 变体；TCP 只建连不发包；exec/gRPC 超时在 CRI 侧 |
 | `ContainerScopedProbes` gate 默认值与成熟度 | `[源码未确认]` | 已确认 gate 名与装配点（`newProbeManager`），但未核对该 gate 当前 default/off 状态与版本说明，见未决项 |
-| container-bound 路径的 `startProbesLocked`/`ensureWorkerLocked`/`onStartupSucceeded`/`onWorkerExit` 内部 | 未深挖 | 已确认定义行与职责（worker 建/停、startup 交棒、退出回收），函数体未逐行展开 |
+| container-bound 路径的 `startProbesLocked`/`ensureWorkerLocked`/`onStartupSucceeded`/`onWorkerExit` 内部 | **已补**（§3.3） | startProbesLocked startup 门控 ready/liveness；ensureWorkerLocked 去重+防跨 container 覆盖；onStartupSucceeded 交棒；onWorkerExit 槽位保护 |
 | container-bound 与 pod 级路径行为边界 | **已补**（§3.6） | 两路径对 `UpdatePodStatus` 的实现不同（container-bound 直接读缓存，pod 级走继承纠偏），完整等价性未逐分支比对 |
 | 探针指标 | **已补**（§3.5） | ProberResults Counter/ProberDuration Histogram 按 result 分档；告警看增速非绝对值 |
 | 生产探针观测 | `[待运行验证]` | 未在真实集群观测探针触发频率、kubelet 重启场景与容器重启 |
