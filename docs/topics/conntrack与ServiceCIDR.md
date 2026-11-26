@@ -162,6 +162,16 @@ CleanStaleEntries(ct, ipFamily, svcPortMap, endpointsMap, deletedServices)   Cle
 - `flowKey+0`：构造 flow 唯一键（协议 + src/dst + port）。
 - `f.MatchConntrackFlow+0`：判断一个 flow 是否匹配（是否陈旧）。
 
+**去重键 `flowKey+0` 的精确构造**——9 个字段用 `#` 拼成一个字符串：
+```text
+<Forward.Protocol>#<Forward.SrcIP>#<Forward.SrcPort>#<Forward.DstIP>#<Forward.DstPort>
+  #<Reverse.SrcIP>#<Reverse.SrcPort>#<Reverse.DstIP>#<Reverse.DstPort>
+```
+- `newFlowFilter+0` 把入参 flows 逐个算 key 塞进 `sets.Set[string]`（`newFlowFilter+0` 内）；`MatchConntrackFlow` 对每条待删候选算同样的 key 查表（`MatchConntrackFlow+0` 内 `f.flows.Has(...)`），命中才删。
+- **为什么要全 9 元组而不是只看 orig-dst**：conntrack 是双向的，同一个 Service frontend 可能对应多个 reply 方向；只按 frontend 匹配会误删别的连接。带上 reverse 四元组（reply-src/reply-port/reply-dst/reply-port）才能唯一定位一条流。
+- 命中时 `klog.V(6)` 打一条 "Deleting conntrack entry"（`MatchConntrackFlow+2~+4`）——**调试 conntrack 问题的唯一可见痕迹**（注释明说 for debugging）。
+- `flowFilter` 实现 `netlink.CustomConntrackFilter`（`var _ netlink.CustomConntrackFilter` 断言），所以它能直接喂给 netlink 的过滤式删除接口。
+
 ### 2.5 conntrack sysctl 调整（`sysctls.go`，补旧版缺口）
 
 - `SetSysctls+0`：入口，按 `KubeProxyConntrackConfiguration` 调整。
@@ -190,6 +200,26 @@ CleanStaleEntries(ct, ipFamily, svcPortMap, endpointsMap, deletedServices)   Cle
 | nftables | `OnServiceCIDRsChanged`（`pkg/proxy/nftables/proxier.go`） | 真实现：按 ipFamily 过滤 CIDR 写入 `serviceCIDRs` |
 
 > 订正：旧版写「iptables no-op，ipvs 才用」——**当前代码 ipvs 也是 no-op**，只有 nftables 真正消费 ServiceCIDR 网段。
+
+**nftables 怎么消费 `serviceCIDRs`（补缺口）：**
+```text
+OnServiceCIDRsChanged(cidrs []string)            proxier.OnServiceCIDRsChanged+0
+├── 加锁（mu）
+├── 按 ipFamily 过滤：IPv4 proxier 只留 IPv4 CIDR，IPv6 proxier 只留 IPv6 CIDR
+└── proxier.serviceCIDRs = strings.Join(cidrsForProxier, ",")   ← 存成逗号串
+```
+消费点在规则生成（`pkg/proxy/nftables/proxier.go` · `syncProxyRules` 内的 clusterIPsCheckChain 规则块）：
+```text
+if len(serviceCIDRs) > 0:
+    tx.Add(&knftables.Rule{
+      Chain: clusterIPsCheckChain,
+      Rule:  Concat(ipX, "daddr", "{", serviceCIDRs, "}", "drop"),
+      Comment: "Drop traffic to unallocated ClusterIPs",
+    })
+```
+- **用途**：在 `clusterIPsCheckChain` 里把「目的地址落在 ServiceCIDR 内、但没匹配到任何已分配 ClusterIP」的流量 drop——这是 nftables 判「这个 ClusterIP 不归我/未分配」的手段。
+- **双栈**：`serviceCIDRs` 是**按 proxier 自己的 ipFamily 过滤后**的逗号串，v4/v6 proxier 各持一份、各写各的 `ipX daddr {...}` 规则——和 §2.3 conntrack 的 `ipFamilyMap` 双栈隔离一致。
+- **为何 iptables/ipvs 不需要**：iptables 按 Service 逐个生成规则、无需网段聚合；只有 nftables 用「网段 set/daddr 匹配」做未分配 ClusterIP 的兜底丢弃。
 
 ### 3.3 控制面侧 servicecidrs 控制器（`pkg/controller/servicecidrs/`）
 
@@ -255,8 +285,8 @@ UDP Service 缩容（删 endpoint）
 | 仅 UDP | 旧版遗漏 | **已补**（§0.3、§1、§2.2 双重 UDP 判据） |
 | dual-stack | 未深挖 | **已补**（§2.3 `ipFamilyMap` v4/v6 各清各的） |
 | sysctls | 未深挖 | **已补**（§2.5 `SetSysctls` 及各 setter 定位） |
-| ipvs/nftables ServiceCIDR 具体使用 | 未深挖 | 部分——已订正为「仅 nftables 用」；nftables 内部 `serviceCIDRs` 消费未逐行读 |
-| filter.go 全文 | 未深挖 | 锚点已定位，去重键构造细节未展开 |
+| ipvs/nftables ServiceCIDR 具体使用 | **已补**（§3.2） | OnServiceCIDRsChanged 按 ipFamily 过滤存逗号串；消费点 clusterIPsCheckChain drop 未分配 ClusterIP |
+| filter.go 全文 | **已补**（§2.4） | flowKey 9 元组（Forward 5 + Reverse 4，`#` 拼接）+ 命中打 V(6) 日志 + 实现 CustomConntrackFilter |
 
 ### 6.4 修改联动
 
