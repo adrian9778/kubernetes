@@ -355,12 +355,50 @@ workqueue 包已全面泛型化，本文涉及的泛型符号如下（**均已�
 
 **未实测** `[待运行验证]`。退避序列（5ms→1000s）、dirty/processing 交互、暂停与排空行为、整体 token bucket 与指数退避取 max 的实际节奏，均为代码推断，未在真实 controller 运行时观测重试间隔与 depth 曲线。
 
-### 9.3 已知缺口
+### 9.3 workqueue 自身指标（`metrics.go`，补缺口）
+
+`queueMetrics` 接口有 `add`/`get`/`done`/`updateUnfinishedWork` 四个钩子，分别埋在队列生命周期上（`metrics.go`）：
+
+| 钩子 | 触发点 | 更新的指标 |
+|---|---|---|
+| `add(item)` | 元素入队 | `adds.Inc()` + `depth.Inc()`；`addTimes[item]=now`（首次才记，重复入队不覆盖） |
+| `get(item)` | 元素出队待处理 | `depth.Dec()`；`processingStartTimes[item]=now`；若 addTimes 有记录 → `latency.Observe(now-addTime)` 并删 addTimes |
+| `done(item)` | 处理完成 | 若 processingStartTimes 有记录 → `workDuration.Observe(now-processingStart)` 并删记录 |
+| `updateUnfinishedWork()` | 周期刷 | 未完成工作量（注释：本想用 summary，但 prometheus 没有干净的重置方式） |
+
+- **latency = 入队 → 开始处理**（排队等了多久）；**workDuration = 开始处理 → 处理完**（真正干活多久）。两者都删 map 条目，避免泄漏。
+- **重复入队不覆盖 addTime**（`add` 里 `if !exists`）——保证 latency 量的是「第一次入队」的等待，不是重试的。
+- `retryMetrics` 单独一个 `retry()` Counter 记重试次数。
+- 全部指标都有 `noopMetric`/`noMetrics` 空实现，未注册时零开销。
+
+### 9.4 `ParallelizeUntil` 的并行 worker 协调（`parallelizer.go`，补缺口）
+
+```text
+ParallelizeUntil(ctx, workers, pieces, doWorkPiece, opts...)   ParallelizeUntil+0
+├── pieces==0 → 直接返回
+├── chunkSize = opts.chunkSize，<1 则置 1
+├── chunks = ceilDiv(pieces, chunkSize)
+├── toProcess = make(chan int, chunks)   ← 缓冲 = chunks，先塞满所有 chunk 下标再 close
+├── chunks < workers → workers = chunks  ← 分块数不足时不开满 worker
+├── wg.Add(workers)，起 workers 个 goroutine：
+│     for chunk := range toProcess:      ← 从 channel 抢 chunk
+│         start = chunk*chunkSize; end = min(start+chunkSize, pieces)
+│         for p in [start,end):
+│             select { case <-stop: return; default: doWorkPiece(p) }   ← 每 piece 检查取消
+└── wg.Wait()
+```
+
+- **work-stealing 靠 channel**：worker 从 `toProcess` channel 抢 chunk，快的 worker 自然多处理——不是静态切分。
+- **每个 piece 检查 ctx 取消**（`select stop`），可中途退出。
+- `HandleCrashWithContext` 包住 worker，单 worker panic 不拖垮整批。
+- 这就是 scheduler `Parallelizer.Until` 的底层（scheduler 在其上再包了 chunkSize 计算 + goroutine 指标，见 [scheduler过滤打分框架](scheduler过滤打分框架.md) §3.6）。
+
+### 9.5 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| metrics | 未深挖 | `workqueue` 的 depth/adds/latency/retries 指标实现（`metrics.go` 的 `queueMetrics`/`retryMetrics`）未逐行读 |
-| parallelizer | 未深挖 | `parallelizer.go` 的并行 worker 协调未读 |
+| metrics | **已补**（§9.3） | add/get/done/updateUnfinishedWork 四钩子；latency=入队→开始处理、workDuration=处理耗时；重复入队不覆盖 addTime |
+| parallelizer | **已补**（§9.4） | 缓冲 channel 抢 chunk（work-stealing）；chunks<workers 时不开满；每 piece 检查 ctx 取消 |
 | 自定义 `Queue` 实现 | 未列举 | `traceQueue` 等测试用实现未纳入；生产是否有非 FIFO 实现未确认 `[源码未确认]` |
 
 ### 9.4 修改联动
