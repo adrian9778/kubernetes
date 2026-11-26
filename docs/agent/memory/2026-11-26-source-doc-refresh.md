@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十三批共 **31 次 deepening commit，覆盖 25 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十五批共 **35 次 deepening commit，覆盖 29 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
 
 ## 第十二批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
@@ -98,6 +98,22 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 37. **extender 分数要按量纲缩放**：finalscore = score × weight × (MaxNodeScore / MaxExtenderPriority)——extender 优先级范围与调度器内部不同，不缩放会一票压过所有插件；且 extender 出错 fail-open（不让调度失败）。
 38. **APF anti-windup 只修单侧不公**：boundNextDispatchLocked 把跑太靠前的 nextDispatchR 钳到队首请求 arrivalR（虚拟派发不得早于真实到达），防止低负载队列累积「信用」；另一侧（超配额）由席位借还处理——类比 PID 积分饱和。
 39. **hashFlowID 垫 0 字节防拼接碰撞**：sha256(fsName + [0] + flowDistinguisher)——防止 ("ab","c") 与 ("a","bc") 拼出同串，这是哈希拼接的经典陷阱。
+
+## 第十五批（按未填缺口数排序，批量清 1-3 缺口）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| 调度器抢占-preemption | 3→1 | §3.2.1 DefaultPreemption 三角色（PostFilter+RankNodes+Reserve）+ victim 粒度（PodGroup 跨节点）+ 异步抢占新建 Background ctx + buildCurrentNominatingInfos |
+| 设备插件注册与Allocate | 3→1 | 断连重注册（同 socket 不能有两连接 endpoint，新插件须重试）；checkpoint 格式（Data+Checksum，AllocResp 存原始字节） |
+| CRD-conversion-webhook | 2→0 | ConversionReview 版本协商（按 CRD 声明顺序取第一个支持版本）；field label 转换（metadata.name 恒可用，其余须 selectableFields 声明） |
+| daemonset控制器 | 1→0 | §7.3.1 OnDelete 是空分支（靠手动删除+manage 对账用新模板重建），仍受 expectations 门控 |
+| kubelet探针机制 | 6→4 | §3.3 container-bound worker 生命周期四函数（startup 门控/去重防覆盖/交棒/槽位保护）；顺带修章节编号断裂 |
+
+## 第十五批独有发现
+40. **OnDelete DaemonSet 的 `case OnDelete` 是空分支**：不做主动替换，靠「手动删 Pod → manage 对账发现节点缺 Pod → syncNodes 用新模板重建」实现「删一个更一个」；但仍受 expectations 门控、仍跑 cleanupHistory。
+41. **DefaultPreemption 一个插件实现三角色**（PodGroupPostFilter + RankNodes + Reserve/Unreserve）；PodGroup victim 粒度是「Preempt 每受影响节点调一次，但 victim 代表跨所有节点的整个 PodGroup」。
+42. **异步抢占故意新建 Background ctx**：prepareCandidateAsync 不继承会被取消的 cycle ctx（注释：驱逐要在本调度周期结束后继续跑完，KEP-4832）。
+43. **device plugin 同 socket 不能有两连接 endpoint**：新者不能静默替换旧者，旧的必须先从 ListAndWatch 断开触发 PluginDisconnected；新插件须重试注册；极快接管有已知竞态。
+44. **container-bound 探针 worker 槽位绝不静默覆盖**：ensureWorkerLocked 遇绑到不同 containerID 的旧 worker 先 stop 再建；onWorkerExit 仅 workers[key]==w 时删槽位（被更新实例接管则不误删）。
 
 ## 第十二批独有发现
 34. **RS 的 consistencyStore 按 owner 维度记 Pod RV**：podWriteCallback 挂在 RealPodControl.OnWrite，每次建/删 Pod 记 WroteAt({ns,rs.Name}, rs.UID, podGroupResource, pod.ResourceVersion)——按 RS（owner）而非 Pod 维度记录，因为调谐按 RS 触发；用于读己之写判断 informer 是否已观测到。gate 关闭时退化为 NoopConsistencyStore。
