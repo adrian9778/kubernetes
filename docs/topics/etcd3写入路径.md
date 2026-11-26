@@ -319,11 +319,46 @@ GetLease(ttl)
 |---|---|---|
 | 通用 `GuaranteedUpdate` 的 `refreshOnError` | 已回核 | 冲突/前置条件失败后的重读语义见 §2.7；`getCurrentState` 的 etcd 读细节未展开 |
 | `TransformToStorage` 的 provider 链 | **已补 AES-GCM**（§2.7） | gcm 密文布局 [nonce\|ct+tag]、AAD=key、静态 vs HKDF 唯一密钥两种 nonce 策略、CBC 变体；KMS envelope 只讲调用点 |
-| etcd lease 续期 | 未深挖 | `leaseManager` 如何续期、到期清理时序未读 |
+| etcd lease 复用/续期 | **已补**（见 lease 节） | GetLease 三重复用条件（valid+sufficient+count）；新 lease 多要 reuseDurationSeconds 余量；计数重置为 1 |
 | watch 推送 | 不在范围 | 写入后的 watch 广播属 watch 链路，本专题不覆盖 |
 | `GetList` 分块/流式/续读 | 部分回核 | `GetList`/`pagedChunks`/`streamChunks`/`shouldStream` 入口已核对；`appendChunk` 过滤与 continue token 生成细节未展开 |
 
-### 3.3 修改联动清单、源码索引与关联文档
+### etcd lease 的复用与续期（补缺口）
+
+`leaseManager.GetLease+0`（`lease_manager.go:90`）不是每次都 Grant 新 lease，而是**复用条件满足就复用旧 lease**：
+
+```text
+GetLease(ctx, ttl)
+├── reuseDurationSeconds = getReuseDurationSecondsLocked(ttl)
+├── valid     = now+ttl < prevLeaseExpirationTime                 旧 lease 还没过期
+├── sufficient = now+(ttl+reuseDurationSeconds) > prevLeaseExpirationTime
+│                  旧 lease 余量足够容纳本次对象
+├── leaseAttachedObjectCount++                       ← 同一 lease 上的对象数 +1（无论成败都计）
+├── valid && sufficient && count <= maxAttachedObjectCount
+│     → return prevLeaseID（复用）
+└── 否则：
+      ttl += reuseDurationSeconds                    ← 新 lease 多要一点余量
+      lcr = client.Lease.Grant(ctx, ttl)
+      prevLeaseID = lcr.ID; prevLeaseExpirationTime = now+ttl
+      UpdateLeaseObjectCount(count); count = 1       ← 重置计数
+      return lcr.ID
+```
+
+**三个必保持的语义：**
+1. **复用条件是三重与**：未过期（valid）+ 余量足够（sufficient）+ 对象数未超限（count <= max）。任一不满足就 Grant 新 lease。
+2. **新 lease 多要 `reuseDurationSeconds` 余量**（`:108`）——这样后续对象才能「挤进」这个 lease 的剩余生命周期，减少 Grant 次数（etcd lease 是有限资源，见 §2.7）。
+3. **计数重置为 1 而非 0**（`:118`）——新 lease 一创建就已经挂了当前这一个对象。
+- **这就是 §2.7 lease 复用的落地层**：`GetLease` 的复用逻辑 + `boundNextDispatch` 之外的另一处「有限资源复用」设计。
+
+### `GetList` 分块续读的 continue token（部分补缺口）
+
+`GetList` 的分块迭代里，**续读 token 由 `storage.PrepareContinueToken` 生成**（见 §2.7 GetList 分块），每读一个 chunk：
+- `pagedChunks+0` 用 etcd `limit`+`continue` 续读；`streamChunks+0` 在 etcd 支持 RangeStream 时流式读。
+- 每个 chunk 经 `appendChunk+0` 过滤/追加；`hasMore`/`limitReached` 决定是否继续。
+- **仍未逐行展开**：`appendChunk` 的过滤细节与 continue token 的精确编码——标为部分回核。
+
+## 修改联动
+清单、源码索引与关联文档
 
 **改动这块前必查：**
 - 改 `OptimisticPut` 签名或语义 → 同步 etcd3 `Create`/`updateOnce`/`deleteOnce` 三处调用，以及魔改 client `vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go`（`OptimisticPut`/`OptimisticDelete`）与 `interface.go`（`PutOptions`/`PutResponse`）。

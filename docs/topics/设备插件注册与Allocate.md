@@ -232,7 +232,7 @@ generateDeviceTopologyHints(resource, available, reusable, request)
 | topology hints | **已补**（§8） | NUMA 拓扑提示已展开：`generateDeviceTopologyHints` 遍历 bitmask、`minAffinitySize`、Preferred |
 | device 健康与重注册 | **已补**（见断连重注册节） | 同 socket 不能有两连接 endpoint，旧者须先断开；新插件须重试注册；极快接管有已知竞态 |
 | checkpoint 格式 | **已补**（同节） | Data{checkpointData,Checksum}；PodDeviceEntries{PodUID,Container,Resource,DeviceIDs per NUMA,AllocResp} |
-| CDI 设备 | 未深挖 | `makeCDIDevices` 的 CDI 规范细节未展开 |
+| CDI 设备 | **已补**（见 CDI 节） | makeCDIDevices 只传 Name（设备节点/挂载由运行时按 CDI spec 解析）；与 makeDevices 分工（devices vs cdi_devices 字段） |
 
 #### 插件断连与重注册（补缺口）
 
@@ -271,7 +271,22 @@ DevicesPerNUMA  map[int64][]string                 ← NUMA 节点 -> 该节点�
 - **按 NUMA 分桶存 DeviceIDs**（`DevicesPerNUMA`）：与 §8 的拓扑提示一致，重启后能还原设备的 NUMA 归属。
 - 外层 `Checksum` 用于检测 checkpoint 文件损坏。
 
-### 9.4 修改联动
+#### CDI 设备（`makeCDIDevices`，补缺口）
+
+CDI（Container Device Interface）是设备注入的另一条路径，与传统的 `--device` 节点挂载不同。`makeCDIDevices+0`（`kuberuntime_container.go:533`）：
+
+```text
+makeCDIDevices(opts) → []*runtimeapi.CDIDevice
+└── for i, device in opts.CDIDevices:
+        devices[i] = &runtimeapi.CDIDevice{Name: device.Name}
+```
+
+- **只传 Name**：CDI 设备只把设备名传给 CRI 运行时，**不像传统设备那样传 hostPath/permissions**——具体的设备节点、挂载、权限由运行时按 CDI 规范（`/etc/cdi`、`/var/run/cdi` 下的 CDI spec 文件）解析。
+- **与传统 `makeDevices` 的分工**：`makeDevices+0`（紧邻其上）处理传统 `--device` 式设备（传 HostPath/ContainerPath/Permissions）；`makeCDIDevices+0` 处理 CDI 注入（只传 Name）。两者都进 `CreateContainer` 的 CRI config，但走不同的 CRI 字段（`devices` vs `cdi_devices`）。
+- **与 §8 NUMA 拓扑的关系**：CDI 设备不走 `DeviceRunContainerOptions.Devices`，因此 topology manager 对 CDI 设备的 NUMA 对齐依赖设备插件在 Allocate 阶段返回的 topology 信息，而非 makeCDIDevices 本身。
+
+## 修改联动
+
 
 
 - 改 Register 校验 → `s.Register`（`s.Register+0`），同步本文 §3.1。
