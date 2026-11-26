@@ -235,17 +235,53 @@ Indexed Job 可配 `SuccessPolicy` 提前判成功（不必等所有 completions
 
 **意义**：允许「前 N 个 index 成功就算整体成功」，剩余 index 不再补建——适合「分片跑、有一个成功即可」的场景。
 
-### 5.6 已知缺口
+### 5.6 CronJob 的 TimeZone 解析（补缺口）
+
+CronJob 的 `spec.timeZone` 不是自己算时区偏移，而是**把时区塞进 cron 表达式字符串交给底层 cron 解析器**（`pkg/controller/cronjob/cronjob_controllerv2.go`）：
+
+```text
+getScheduleFromCronJob(cj)
+├── TimeZone == nil → 直接返回 cj.Spec.Schedule（用控制器进程的本地时区）
+└── TimeZone != nil：
+     ├── time.LoadLocation(*TimeZone) 失败 → 返回原 Schedule（无 TZ 前缀），并发 UnknownTimeZone 事件
+     └── 成功 → 返回 "TZ=<zone> <schedule>"      ← 时区作为前缀喂给 cron 解析器
+```
+
+- **DST（夏令时）由 cron 解析器处理**，不是控制器算：控制器只负责 `TZ=<zone>` 前缀，实际的「该时区下哪一分钟触发」由 `robfig/cron` 之类按该 location 的规则解析——所以夏令时切换会自动跟随（这也是为什么用 location 名而非固定 UTC 偏移）。
+- **无效时区的降级**：`LoadLocation` 失败（如 `"bad timezone"`）→ 退回无 TZ 前缀的原 schedule + 发 `UnknownTimeZone` Warning 事件（`:530~532`），不 panic、不拒绝 CRD。
+- `Schedule` 或 `TimeZone` 变化都会触发重新解析（`:420`：`oldCJ.Spec.Schedule != newCJ.Spec.Schedule || !ptr.Equal(oldCJ.Spec.TimeZone, newCJ.Spec.TimeZone)`）。
+
+### 5.7 Job Pod 删除选择（`activePodsForRemoval`，补缺口）
+
+缩容（`spec.parallelism` 调小、或需删到 `rmAtLeast` 个）时选哪些 Pod 删，由 `activePodsForRemoval+0`（`job_controller.go:2020`）：
+
+```text
+activePodsForRemoval(job, pods, rmAtLeast)
+├── 若是 Indexed Job：
+│     rm, left = appendDuplicatedIndexPodsForRemoval(rm, left, pods, completions)
+│       ↑ 先删「同一 completion index 有多个 Pod」的重复项（保一个，删多余）
+├── 否则（NonIndexed）：left = pods（无优先删除项）
+└── 若 len(rm) 仍 < rmAtLeast：
+      sort.Sort(controller.ActivePods(left))     ← 按活跃度排序
+      rm += left[:rmAtLeast-len(rm)]             ← 再补够数
+```
+
+**两点语义：**
+1. **Indexed Job 优先删重复 index 的 Pod**——`appendDuplicatedIndexPodsForRemoval`（`indexed_job_utils.go`）专门找「同一 index 建了多个」的冗余 Pod 先删，保留每个 index 一个。
+2. **补足部分用 `controller.ActivePods` 排序**（和 ReplicaSet 的 `ActivePodsWithRanks` 同族但更简单）——按 Pod 阶段/Ready 时间排，删「最不有价值」的。
+- 与 [replicaset副本控制](replicaset副本控制.md) §4.3 的删除排序对照：RS 有 pod-deletion-cost 等 6 档，Job 的非 Indexed 路径只按 `ActivePods` 基础排序（无 deletion-cost 档）。
+
+### 5.8 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | Indexed Job | **已补**（§5.4） | firstPendingIndexes 按「最小未占用 index」分配，跳过 succeeded/active/terminating 整段 |
 | Success Policy | **已补**（§5.5） | matchSuccessPolicy 任一 rule 命中即 SuccessCriteriaMet |
 | backoff 细节 | **已补**（§5.3） | 指数翻倍 failuresCount-1 次、封顶 maxBackoff、剩余=总长−已过时间；per-index 变体读 annotation |
-| CronJob 时区/夏令时 | 未深挖 | `TimeZone` 字段的 cron 解析细节未读 |
-| Job Pod 删除选择 | 未深挖 | `activePodsForRemoval` 的选择优先级未展开 |
+| CronJob 时区/夏令时 | **已补**（§5.6） | 时区作为 TZ=<zone> 前缀喂 cron 解析器，DST 由解析器跟随；无效时区降级+UnknownTimeZone 事件 |
+| Job Pod 删除选择 | **已补**（§5.7） | Indexed 先删重复 index 冗余项，再按 controller.ActivePods 排序补足（无 deletion-cost 档） |
 
-### 5.7 修改联动
+### 5.9 修改联动
 
 - 改精确计数 → tracking finalizer 逻辑（tracking_utils.go / `trackJobStatusAndRemoveFinalizers`），同步本文 §2.3。
 - 改周期调度 → `syncCronJob`/`mostRecentScheduleTime`，同步 §3.2。
