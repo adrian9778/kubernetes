@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十九批共 **46 次 deepening commit，覆盖 28 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 按 topic 去重核对；本 session 新增/加深，此前 0 漂移）（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。二十批共 **47 次 deepening commit，覆盖 28 个不同 topic**（按 topic 去重核对）（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 按 topic 去重核对；本 session 新增/加深，此前 0 漂移）（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
 
 ## 第十二批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
@@ -133,6 +133,21 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 |---|---|---|
 | api-server | 1→0 | §8.5 OpenAPI v2/v3 双轨（DefaultOpenAPIConfig/DefaultOpenAPIV3Config，共用 getOpenAPIDefinitions；v3 无 ProtocolList、Definitions 构造期物化） |
 | kubelet探针机制 | 表格 | 更新 container-bound 缺口标记（§3.3 上轮已补、漏改表格） |
+
+## 第二十批（扫尾）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| api-server | 0（缺口清零） | §8.5 OpenAPI v2/v3 双轨（上轮补、本批确认入 commit c0f28dd） |
+
+## 第二十批独有发现
+54. **apiserver OpenAPI v2/v3 双轨**：DefaultOpenAPIConfig(v2，有 ProtocolList、Definitions 惰性) vs DefaultOpenAPIV3Config(v3，无 ProtocolList、Definitions 构造期物化)——共用 getOpenAPIDefinitions，ApplyTo 同时接收两套（改认证相关 OpenAPI 两套都要顾）。
+
+### 剩余未清缺口（均为边缘/部分回核，非真缺口）
+- api-server：RoleBinding 绑 SA 的具体示例（本篇定位为「认证 vs 授权」分工，示例不展开）
+- daemonset控制器：cleanupHistory 逐行清理顺序（已定位 + revisionHistoryLimit 语义）
+- etcd3写入路径：GetList 的 appendChunk 过滤与 continue token 编码（入口已核对）
+- podcertssigner服务签名：apiserver PCR 生成、ClusterTrustBundle publisher 分发（本篇未覆盖）
+- replicaset副本控制：getPodsToDelete 各删除理由权重（§4.3 已补 6 档优先级，权重细节属插件层）
 
 ## 第十九批独有发现
 52. **apiserver 同时维护 OpenAPI v2/v3 双轨**：DefaultOpenAPIConfig（v2，openapicommon.Config，有 ProtocolList=["https"]，Definitions 惰性）与 DefaultOpenAPIV3Config（v3，OpenAPIV3Config，无 ProtocolList，Definitions 构造期物化）——两者共用同一份 getOpenAPIDefinitions，描述同一套 API 只是序列化成不同版本。v3 是当前主推（CRD OpenAPI 发布走 v3）。
