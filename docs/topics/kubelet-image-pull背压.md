@@ -244,10 +244,37 @@ NewImageManager(..., maxParallelImagePulls *int32, serialized bool)
 |---|---|---|
 | credential 解析 | **已补**（§6.1） | makeLookupPullCredentialsFunc 惰性闭包 + TrackedAuthConfig 审计 |
 | evalCRIPullErr | **已补**（§6.2） | gRPC 错误不能 errors.Is → 按 message 前缀分类；三类 + fallback |
-| pullmanager checkpoint | 未深挖 | 拉取记录持久化格式未读 |
+| pullmanager 拉取记录持久化 | **已补**（见 pullmanager 节） | pulling/pulled 两目录 + intent/pulled 两类记录；版本迁移；编码走 kubelet config scheme |
 | maxParallelImagePulls | **已补**（§6.3） | 默认 nil/<1→无上限；与 SerializeImagePulls 默认联动（≥2 才并行） |
 
+#### 8.3.1 pullmanager 的拉取记录持久化（`fs_pullrecords.go`，补缺口）
+
+kubelet 重启后要恢复「哪些镜像正在拉/已拉过」，靠文件系统做持久化（`pkg/kubelet/images/pullmanager/fs_pullrecords.go`）：
+
+```text
+fsPullRecordsAccessor{pullingDir, pulledDir, encoder, decoder}
+NewFSPullRecordsAccessor(logger, kubeletDir)
+├── pullingDir = <kubeletDir>/image_manager/pulling     进行中的拉取意图
+├── pulledDir  = <kubeletDir>/image_manager/pulled      已完成的拉取记录
+├── os.MkdirAll(两个目录, 0700)
+└── recordsVersionMigration(logger)                     ← 版本迁移（旧格式升级）
+
+WriteImagePullIntent(image)     写一个「正在拉」意图文件（拉取开始时）
+ListImagePullIntents()          walk pulling 目录列所有意图
+ImagePullIntentExists(image)    判断是否已在拉（背压/去重用）
+DeleteImagePullIntent(image)    拉取结束（成功/失败）删除意图
+GetImagePulledRecord / WriteImagePulledRecord   已拉记录（按 imageRef 缓存文件名读写）
+```
+
+**三个必保持的语义：**
+1. **intent 与 pulled 是两类记录**：intent 表示「拉取进行中」（用于并发去重——同镜像不重复拉）；pulled 表示「已拉成功」（用于重启后跳过重复拉取）。
+2. **编码走 kubelet config scheme**（`createKubeletConfigSchemeEncoderDecoder`），记录是结构化的 `ImagePullIntent`/`ImagePulledRecord`，不是裸文本。
+3. **有版本迁移**（`recordsVersionMigration+0`）：格式升级时把旧记录迁到新结构，避免 kubelet 升级后丢拉取记录。
+
+> 这就是 §2.3 pull backoff 与并发去重的持久化底座——重启后 intent 清空（拉取中断）、pulled 保留（已拉的镜像不必重拉）。
+
 ### 8.4 修改联动
+
 
 - 改背压 → `m.pullImage`/`backOff`，同步本文 §3.2。
 - 改 QPS 节流 → `throttleImagePulling`，同步 §2.2。
