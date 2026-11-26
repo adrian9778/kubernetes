@@ -112,6 +112,6 @@ python3 docs/sourceReader/.progress/sr_tools.py verify $ALL 2>&1 | grep -E '^总
 ```
 
 ## 遗留与后续
-- 加深按 thinness 序推进，本轮完成 4 篇；下一批候选：informer-resync机制(26处残留行号)、scheduler过滤打分框架(16)、设备插件注册与Allocate(10)、etcd3写入路径。
+- 加深按 thinness 序推进，本轮完成 5 篇（含 informer-resync机制，其 14 处残留行号已全转符号+偏移）；下一批候选：scheduler过滤打分框架(16处残留行号)、设备插件注册与Allocate(10)、etcd3写入路径、replicaset副本控制。
 - 全库仍有约 120 处 `file.go:行号` 残留（用户本轮未选「清除残留行号」，仅选「加深内容」），未处理。
 - 生产实测项仍全部 `[待运行验证]`。
