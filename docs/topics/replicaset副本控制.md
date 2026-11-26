@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——以 ReplicaSet 控制器为样本，把**基础控制器范式**讲透：informer 事件入队、worker 调谐、期望计数（expectations）、慢启动批量创建、并发删除、状态更新。这是理解所有 Kubernetes 控制器的样板。
 >
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26），Go 1.27.4。所有「符号+偏移」均在该基准上复核（文末 §7.5 核对说明）。
+> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `rsc.manageReplicas+0`。
 >
@@ -55,6 +55,29 @@ syncReplicaSet(key)
 - RS `status.replicas`/`readyReplicas`/`availableReplicas`。
 - 事件：`SuccessfulCreate`/`SuccessfulDelete`。
 
+### 1.3 一次真实操作示例
+
+场景：RS 期望 3 副本，`minReadySeconds=30`。
+
+| 步 | 动作 | 可见结果 |
+|---|---|---|
+| 1 | `spec.replicas: 3`（当前 0） | RS 入队 → worker 取 key |
+| 2 | `syncReplicaSet`：expectations 满足、listPods=0 | `manageReplicas` 算 diff=+3 |
+| 3 | `slowStartBatch(3, ...)` | 第 1 批建 1 个 → 成功翻倍建 2 个 → 共 3 个；发 `SuccessfulCreate`×3 |
+| 4 | Pod 陆续 Ready | `status.readyReplicas` 逐个 +1 |
+| 5 | 各 Pod Ready 满 30s | `status.availableReplicas` 才 +1（minReadySeconds 生效） |
+| 6 | 手动删一个 Pod | informer 观测到 → 下轮 diff=+1 → 补建（expectations 抑制期间不重复建） |
+| 7 | 缩到 `spec.replicas: 1` | diff=-2 → `getPodsToDelete` 排序取 2 个删（未调度/未 Ready/扎堆者先删） |
+
+### 1.4 异常与边界
+
+| 场景 | 行为 |
+|---|---|
+| 创建部分失败 | `slowStartBatch` 停止后续批次，剩余等下轮；`manageReplicasErr` 进 status → `ReplicaFailure` 条件 |
+| expectations 未满足 | 本轮跳过调谐（等 informer 追上），避免重复创建/删除 |
+| 带 `deletionTimestamp` 的 Pod | 仍算数占位，不重复删 |
+| burstReplicas 上限 | 单轮最多建 burstReplicas 个，超出留到下轮 |
+
 ---
 
 ## 2. 开发视角：控制器骨架（informer→queue→worker）
@@ -103,7 +126,7 @@ syncReplicaSet(ctx, key)
 ### 3.2 期望计数 expectations（controller_utils.go）
 
 `ControlleeExpectations`（controller_utils.go `ControlleeExpectations+0`，:271）记录「已下发但 informer 尚未观测到」的 create/delete 数（`add`/`del` 原子计数）。
-- `SatisfiedExpectations`（`r.SatisfiedExpectations+0`，:196）：add/del 都归零才算满足。
+- `SatisfiedExpectations`（`controller_utils.go` · `(r *ControllerExpectations) SatisfiedExpectations+0`）：add/del 都归零才算满足。
 - **为什么必须：** informer 有延迟，刚下发 3 个 create，informer 可能还没看到——不抑制就会重复创建。
 
 ---
@@ -118,11 +141,11 @@ manageReplicas(rs, filteredPods)
 ├── diff = spec.replicas - activePods（考虑 terminating 占位）
 ├── diff > 0（要建）：
 │     └── slowStartBatch(diff, burstReplicas, fn)   slowStartBatch+0 (:944)
-│           fn = podControl.CreatePods(...)          RealPodControl.CreatePods (controller_utils.go:550)
+│           fn = podControl.CreatePods(...)          RealPodControl.CreatePods
 ├── diff < 0（要删）：
 │     ├── getPodsToDelete(filteredPods, relatedPods, |diff|)   getPodsToDelete+0 (:998)
 │     │     ↑ 选删除优先级（未调度优先、Ready 低的优先）
-│     └── podControl.DeletePod(...)                   RealPodControl.DeletePod (controller_utils.go:629)
+│     └── podControl.DeletePod(...)                   RealPodControl.DeletePod
 └── 返回 manageReplicasErr（供 calculateStatus）
 ```
 
@@ -139,16 +162,27 @@ slowStartBatch(count, initialBatchSize, fn)
 
 ### 4.3 删除选择（`getPodsToDelete+0`，:998）
 
-按优先级选要删的 Pod：
-- 未调度（无 nodeName）的优先删。
-- PodPhase 低（Pending < Unknown < Running）的优先删。
-- Ready 时间晚的优先删（保住已经 Ready 最久的）。
+删哪些 Pod 由 `getPodsToDelete+0` 排序后取前 `diff` 个决定。排序器是 `controller.ActivePodsWithRanks.Less`（`controller_utils.go` · `ActivePodsWithRanks.Less+0`），`getPodsToDelete` 先用 `getPodsRankedByRelatedPodsOnSameNode` 给每个 Pod 打 rank（= 同节点上同 RS 的活跃 Pod 数），再 sort。
+
+**订正**：旧版本节漏了 `pod-deletion-cost` 这一档，且把第 5 档写成「Ready 时间晚的优先」。真实优先级（`Less` 依次比较，前者更该删）：
+
+| 序 | 判据 | 含义 |
+|---|---|---|
+| 1 | **未调度 < 已调度** | `Spec.NodeName` 为空者先删（还没落到节点，删了不浪费已调度资源） |
+| 2 | **PodPending < PodUnknown < PodRunning** | 按 phase 序数升序 |
+| 3 | **未 Ready < Ready** | 未就绪者先删 |
+| 4 | **pod-deletion-cost 低者优先** | 读 `pod-deletion-cost` annotation（`PodDeletionCost` feature gate），用户可用它保住特定 Pod |
+| 5 | **同节点扎堆多者优先（rank 大者先删）** | `Rank[i] > Rank[j]` 时 i 先删——把挤在同一节点的副本打散 |
+| 6 | **Ready 时间晚者优先** | 都 Ready 时，最晚 Ready 的先删（保住已 Ready 最久的） |
+
+- 若 `diff >= len(filteredPods)`（全删）则**不排序**，直接取全部（`getPodsToDelete` 首个 if）。
+- 排序后还会 `reportSortingDeletionAgeRatioMetric` 上报「被删 Pod 年龄 / 最年轻 Ready Pod 年龄」比值指标。
 
 ### 4.4 Pod 创建/删除的实际实现（`RealPodControl`）
 
 `RealPodControl`（controller_utils.go `RealPodControl+0`，:492）：
-- `CreatePods+0`（:550）：构造 Pod（template + ControllerRef）→ POST apiserver。
-- `DeletePod+0`（:629）：DELETE apiserver（带优雅删除）。
+- `CreatePods+0`：构造 Pod（template + ControllerRef）→ POST apiserver。
+- `DeletePod+0`：DELETE apiserver（带优雅删除）。
 
 ---
 
@@ -156,7 +190,12 @@ slowStartBatch(count, initialBatchSize, fn)
 
 ### 5.1 `calculateStatus`（replica_set_utils.go `calculateStatus+0`，:96）
 
-算 `replicas`（活跃）、`readyReplicas`、`availableReplicas`（满足 minReadySeconds），以及 `conditions`（如 `ReplicaFailure`）。
+算 `replicas`（活跃）、`readyReplicas`、`availableReplicas`，以及 `conditions`（如 `ReplicaFailure`）。
+
+- **`replicas` = `len(activePods)`**（不含 terminating；terminating 单独记 `terminatingReplicasCount`）。
+- **`readyReplicas`**：`IsPodReady` 为真的活跃 Pod 数。
+- **`availableReplicas`**：**须过 minReadySeconds**——`podutil.IsPodAvailable(pod, rs.Spec.MinReadySeconds, now)`，即 Pod 除 Ready 外，其 ready condition 还要持续满 `minReadySeconds` 才算 available（`calculateStatus+0` 内循环）。这就是「滚动更新后等一会儿才算可用」的来源。
+- 还有兜底：`diff = len(activePods) - spec.Replicas < 0` 时的处理分支（`calculateStatus+0` 内）。
 
 ### 5.2 `updateReplicaSetStatus`（replica_set_utils.go `updateReplicaSetStatus+0`，:41）
 
@@ -169,13 +208,13 @@ slowStartBatch(count, initialBatchSize, fn)
 ```text
 spec.replicas=3
 └── informer 观测 RS → enqueue key
-     └── worker (replica_set.go:651) → processNextWorkItem (:656)
+     └── worker → processNextWorkItem
           └── syncReplicaSet (:808)
-               ├── expectations.SatisfiedExpectations (controller_utils.go:196)
+               ├── expectations.SatisfiedExpectations
                ├── listPods → 0 个活跃
                └── manageReplicas (:678)
                     └── diff=+3 → slowStartBatch (:944) 指数批量
-                         └── RealPodControl.CreatePods (controller_utils.go:550) ×3
+                         └── RealPodControl.CreatePods ×3
                               └── 3 个 Pod 创建 → 下轮调谐 calculateStatus (:96) 回写 status
 ```
 
@@ -185,12 +224,12 @@ spec.replicas=3
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在基准 `adrian@6bf0bfd5` 上复核（详见 §7.5）：
-- `ReplicaSetController+0`（replica_set.go:101）、`NewReplicaSetController+0`（:168）、`NewBaseController+70`（:296，syncHandler 赋值）
+本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核（源码根 `pkg/controller/replicaset/`）：
+- `replica_set.go`：`ReplicaSetController+0`、`NewReplicaSetController+0`、`NewBaseController+0`（`syncHandler = rsc.syncReplicaSet` 在 `+70`）、`rsc.worker+0`、`rsc.processNextWorkItem+0`、`rsc.manageReplicas+0`、`rsc.syncReplicaSet+0`、`slowStartBatch+0`、`getPodsToDelete+0`
 - `rsc.worker+0`（:651）、`rsc.processNextWorkItem+0`（:656）、`rsc.manageReplicas+0`（:678）、`rsc.syncReplicaSet+0`（:808）
 - `slowStartBatch+0`（:944）、`getPodsToDelete+0`（:998）
-- `updateReplicaSetStatus+0`（replica_set_utils.go:41）、`calculateStatus+0`（:96）、`NewReplicaSetCondition+0`（:147）
-- `ControlleeExpectations+0`（controller_utils.go:271）、`r.SatisfiedExpectations+0`（:196）、`RealPodControl+0`（:492）、`CreatePods+0`（:550）、`DeletePod+0`（:629）
+- `replica_set_utils.go`：`updateReplicaSetStatus+0`、`calculateStatus+0`、`NewReplicaSetCondition+0`、`IsPodAvailable` 判定（minReadySeconds）
+- `controller_utils.go`：`ControlleeExpectations+0`、`(r *ControllerExpectations) SatisfiedExpectations+0`、`RealPodControl+0`、`CreatePods+0`、`DeletePod+0`、`ActivePodsWithRanks.Less+0`
 
 ### 7.2 生产实测
 
@@ -211,9 +250,9 @@ spec.replicas=3
 - 改删除选择 → `getPodsToDelete`，同步 §4.3。
 - 改抑制逻辑 → `SatisfiedExpectations`，同步 §3.2。
 
-### 7.5 基准核对说明（2026-11-26）
+### 7.5 基准核对说明（2026-11-26，HEAD `95f66635edf`）
 
-旧基准 `master@782c049`（2026-11-19）→ 新基准 `adrian@6bf0bfd5`（2026-11-26）。经 MCP `codegraph_explore` 抽查，replicaset/replication 副本控制链路在漂移区间**零改动**，全部锚点 def 行与本文记法一致，故只更新基准、不改锚点语义（不为改而改）。
+旧基准 `master@782c049`（2026-11-19）→ `adrian@6bf0bfd5` → 当前 HEAD `adrian@95f66635edf`。replicaset/replication 副本控制链路在整个漂移区间**零改动**（`6bf0bfd..HEAD` 非 docs 代码 0 文件），全部锚点 def 行经当前 HEAD grep 复核与本文记法一致。本轮除更新基准外，还订正 §4.3 删除优先级（漏 pod-deletion-cost、rank 档写错）、补 §5.1 minReadySeconds availability、加 §1.3 例子与 §1.4 异常边界。
 
 抽查锚点及 def 行（`codegraph_explore` 返回的 def 行号，与 verify 工具的 `offset` 子命令一致）：
 
