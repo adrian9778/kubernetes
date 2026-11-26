@@ -249,12 +249,62 @@ housekeeping 不是 syncLoop 的一部分，而是 `StartGarbageCollection+0`（
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| EventedPLEG 细节 | 未深挖 | CRI 事件订阅与去重未逐行读 |
+| EventedPLEG 细节 | **已补**（见 EventedPLEG 节） | 只是快路径 hint：终止事件 RequestRelist，GenericPLEG 仍是唯一改缓存者；流重试有上限 |
 | housekeeping | **已补**（§5.4） | containerGC(ImageGCPeriod)/imageGC/eviction 独立周期线程；ImageGCHigh=100+MaxAge=0 禁用 image GC |
 | podWorker 终止状态机 | **已补**（§4.5） | podSyncStatus 8 个 Is* 谓词 + 终止三阶段(Requested→Started→Terminated) |
-| statusManager 上报 | 未深挖 | PATCH apiserver 的批处理/节流未展开 |
+| statusManager 上报 | **已补**（见 statusManager 节） | 容量=1 的 podStatusChannel 合并高频变更成一次 syncBatch；双触发（事件+周期）；只写变化的 status |
+
+#### 7.3.1 EventedPLEG——CRI 事件订阅的快路径（补缺口）
+
+EventedPLEG 不是替代 GenericPLEG，而是给它加一条**容器终止的快路径 hint**（`pkg/kubelet/pleg/evented.go`）：
+
+```text
+watchEventsChannel(ctx)                       EventedPLEG.watchEventsChannel+0
+├── containerEventsResponseCh = make(chan, 1000)   ← eventedPLEGContainerEventsChannelCapacity
+├── go: 循环 GetContainerEvents(ctx, ch, onConn)
+│     ├── 成功建立流 → 等 ch 关闭
+│     ├── 流断开 → EventedPLEGConnErr.Inc()，numAttempts++，重试
+│     └── numAttempts >= eventedPlegMaxStreamRetries →
+│           "disabling container-termination fast path" 并 return（放弃快路径）
+└── processCRIEvents(logger, ch)
+
+processCRIEvents(ch)                           EventedPLEG.processCRIEvents+0
+├── PodSandboxStatus == nil → 记 Error + continue    ← 沙箱已删的竞态，安全忽略
+├── updateLatencyMetric(event)                       ← 按 event.CreatedAt 算事件延迟
+├── ContainerEventType != CONTAINER_STOPPED_EVENT → continue   ← 只关心终止事件
+└── podRelister.RequestRelist(podID)                 ← 请求立即 relist 该 Pod
+```
+
+**三个必保持的语义：**
+1. **EventedPLEG 只是 hint，不改缓存**——注释明说「GenericPLEG remains the only component that updates the pod cache and emits pod lifecycle events」。终止事件只触发 `RequestRelist`，真正的状态更新仍走 GenericPLEG 的 relist。
+2. **流重试有上限**：超过 `eventedPlegMaxStreamRetries` 就禁用快路径（退回纯周期 relist），不无限重试。
+3. **nil PodSandboxStatus 安全忽略**：沙箱已删时运行时可能找不到 podSandbox，此时忽略是安全的（沙箱删除本身也会发事件，最坏情况 relist 会兜底同步）。
+
+#### 7.3.2 statusManager 的上报批处理/节流（补缺口）
+
+statusManager 不是每次 SetPodStatus 都打 apiserver，而是**单 goroutine 双触发批量上报**（`status_manager.go`）：
+
+```text
+Start(ctx)                                     manager.Start+0
+├── syncTicker = time.NewTicker(syncPeriod).C
+└── go wait.Forever:                            ← syncPod 与 syncBatch 共用一个 goroutine（防 sync race）
+      select {
+      case <-podStatusChannel:  syncBatch(ctx, false)   ← 有变更通知，只同步「有变化」的
+      case <-syncTicker:        syncBatch(ctx, true)    ← 周期到，同步全部
+      }
+
+updateStatusInternal(...)                       ← 只在 status 变化时才算 changed
+podStatusChannel <- struct{}{}                  ← 容量=1，多次通知合并成一次待处理信号
+```
+
+**三个必保持的语义：**
+1. **容量=1 的 channel 做节流**：连续多次 status 变化只往 channel 塞一个信号（`podStatusChannel <- struct{}{}` 在缓冲满时阻塞/合并），把高频变更**合并成一次 `syncBatch`**——这就是批处理的核心。
+2. **只写变化的 status**：`updateStatusInternal` 只在 status 真变了才标记 changed（`:69` 注释：Writes only when new status has changed），减少无谓的 apiserver PATCH。
+3. **双触发**：事件驱动（podStatusChannel，低延迟）+ 周期兜底（syncTicker，防漏），且两者共用一个 goroutine 避免 sync race。
+- 删除中的 Pod 会**强制 status 更新**（`:609~612`：DeletionTimestamp 非空就 force），确保 Pod 移除能同步到 apiserver。
 
 ### 7.4 修改联动
+
 
 - 改事件分派 → `syncLoopIteration`，同步本文 §3.2。
 - 改 per-Pod 串行 → `podWorkerLoop`/`UpdatePod`，同步 §4。
