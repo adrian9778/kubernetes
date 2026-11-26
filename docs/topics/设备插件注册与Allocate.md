@@ -230,11 +230,49 @@ generateDeviceTopologyHints(resource, available, reusable, request)
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | topology hints | **已补**（§8） | NUMA 拓扑提示已展开：`generateDeviceTopologyHints` 遍历 bitmask、`minAffinitySize`、Preferred |
-| device 健康与重注册 | 未深挖 | 插件断连重注册（`TestDevicePluginReRegistration`）细节未读 |
-| checkpoint 格式 | 未深挖 | `checkpoint/checkpoint.go` 的持久化格式未读 |
+| device 健康与重注册 | **已补**（见断连重注册节） | 同 socket 不能有两连接 endpoint，旧者须先断开；新插件须重试注册；极快接管有已知竞态 |
+| checkpoint 格式 | **已补**（同节） | Data{checkpointData,Checksum}；PodDeviceEntries{PodUID,Container,Resource,DeviceIDs per NUMA,AllocResp} |
 | CDI 设备 | 未深挖 | `makeCDIDevices` 的 CDI 规范细节未展开 |
 
+#### 插件断连与重注册（补缺口）
+
+重注册的语义在 `manager.go` 的 `PluginConnected`/`PluginDisconnected`（注释非常详细）：
+
+```text
+PluginConnected（注册）
+├── 若 m.endpointStore[resource][socketPath] 已存在 → 拒绝
+│     "device plugin already connected: <socket>"（同 socket 竞态）
+│     注释：复用 socket 路径要求该路径先前已触发 PluginDisconnected
+└── 否则 endpoints[resource] 与 endpointStore[resource][socketPath] 都登记
+
+PluginDisconnected（断连）
+└── 按 (resourceName, socketPath) 驱逐；ep.setStopTime(now)
+      最后一个 endpoint 被删 → delete(endpointStore, resource)
+```
+
+**三个必保持的语义：**
+1. **同一 socket 不能有两个连接的 endpoint**——新 endpoint 不能静默替换旧 endpoint，旧的必须先从 ListAndWatch 断开（如进程退出），kubelet 才据此触发 PluginDisconnected 清掉条目；**新插件必须在旧的消失后重试注册**（注释：plugins are expected to retry registration on failure）。
+2. **驱逐按 (resourceName, socketPath) 键**，避免注销错客户端。
+3. **极快接管有竞态**：旧 endpoint 的迟到回调可能驱逐当前坐在该 socket 路径上的（哪怕是新注册的）实例，导致设备被临时注销——注释明说这是已知 race。
+
+#### checkpoint 持久化格式（补缺口）
+
+`checkpoint/checkpoint.go` 的结构：
+```text
+Data{ Data checkpointData; Checksum }             ← 外层带校验和
+checkpointData{
+    PodDeviceEntries  []PodDevicesEntry            Pod↔设备分配
+    RegisteredDevices map[string][]string           resource -> deviceIDs
+}
+PodDevicesEntry{ PodUID, ContainerName, ResourceName, DeviceIDs DevicesPerNUMA, AllocResp []byte }
+DevicesPerNUMA  map[int64][]string                 ← NUMA 节点 -> 该节点上的设备 ID
+```
+- **AllocResp 存原始字节**：Allocate 返回的响应被序列化后存进 checkpoint，kubelet 重启后直接反序列化回放，不必重新调插件 Allocate。
+- **按 NUMA 分桶存 DeviceIDs**（`DevicesPerNUMA`）：与 §8 的拓扑提示一致，重启后能还原设备的 NUMA 归属。
+- 外层 `Checksum` 用于检测 checkpoint 文件损坏。
+
 ### 9.4 修改联动
+
 
 - 改 Register 校验 → `s.Register`（`s.Register+0`），同步本文 §3.1。
 - 改分配 → `m.Allocate`/`e.allocate`，同步 §4.1。
