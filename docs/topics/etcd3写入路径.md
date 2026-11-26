@@ -2,7 +2,7 @@
 
 # etcd3 写入路径专题
 
-> **代码基准**：`k8s.io/kubernetes`，adrian@`6bf0bfd51d7`（2026-11-26），Go 1.27.4。
+> **代码基准**：`k8s.io/kubernetes`，adrian@`95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。
 > **范围**：apiserver 的 storage 层如何把一个对象写进 etcd——从 `storage.Interface.Create` / `GuaranteedUpdate` 进入，经 key 准备、编码、加密变换、lease、乐观事务（OptimisticPut），到冲突重试与短路写。覆盖 Create 与 Update 两条写路径，以及读-改-写的重试循环。
 > **不覆盖**：etcd 集群自身的 raft/compaction/lease 续期机制；watch 推送链路；KMS 加密 provider 的具体实现（只讲 `transformer.TransformToStorage` 这一层）。
 > **主文件**：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go`（`Create`/`Get`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`）、`staging/src/k8s.io/apiserver/pkg/storage/txn.go`（通用重试循环 `GuaranteedUpdate`）、`staging/src/k8s.io/apiserver/pkg/storage/interfaces.go`（`PrepareKey`）、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go`（`OptimisticPut`，本分支魔改）。
@@ -264,6 +264,22 @@ refreshOnError(st, err, ignoreNotFound, getCurrentState)
   - `envelopeTransformer`（`staging/.../storage/value/encrypt/envelope/kmsv2/envelope.go` · `envelopeTransformer.TransformToStorage` `+0`）：KMS v2 envelope 加密——生成 DEK/seed 加密数据，DEK 用 KEK（KMS plugin）加密后连同 keyID/annotations 一起 proto 编码进落盘字节。同一目录另有非 KMS 版 `staging/.../encrypt/envelope/envelope.go` · `envelopeTransformer.TransformToStorage` `+0`。
   - 压缩 transformer（`staging/.../storage/value/compression/compression.go` · `transformer.TransformToStorage` `+0`，由 `WithCompression` `+0` 包装）：先压缩再交下层加密。
 
+**AES-GCM provider（`value/encrypt/aes/aes.go`，补旧版「未深挖」缺口）：**
+
+静态密钥模式 `NewGCMTransformer(block)` → `gcm`（`type gcm+0`）：
+```text
+TransformToStorage(data, dataCtx)                gcm.TransformToStorage+0
+├── result = make(nonceSize + Overhead() + len(data))
+├── nonceFunc(result[:nonceSize])                写随机 nonce 到前缀
+└── Seal(result[nonceSize:nonceSize], nonce, data, dataCtx.AuthenticatedData())
+      ↑ 密文布局 = [nonce | ciphertext+tag]；AAD = dataCtx.AuthenticatedData()（即 key）
+TransformFromStorage(data, dataCtx)              gcm.TransformFromStorage+0
+└── Open(nil, data[:nonceSize], data[nonceSize:], AAD)   拆前缀 nonce 解密校验
+```
+- **AAD 绑定 key**：`dataCtx.AuthenticatedData()` 就是 `prefixTransformers` 传入的 transformer prefix，密文与 key 绑定，换前缀即解不开——这是「落盘数据按 key 绑定」的落地层。
+- **两种 nonce 策略**：静态密钥 `NewGCMTransformer` 用随机 nonce（受 birthday bound 限制，同一 key 加密量有上限）；`NewGCMTransformerWithUniqueKeyUnsafe` / `NewHKDFExtendedNonceGCMTransformer`（`aes_extended_nonce.go`）每次用 HKDF 从主密钥派生**唯一子密钥**，免疫 birthday attack，代价是多存派生材料、换 key 频繁。
+- **CBC 变体**：`NewCBCTransformer` → `cbc`（`type cbc+0`），无认证（无 tag），仅当需要兼容旧数据时用。
+
 **provider 链的意义：** 资源可按 `ResourceTransformers.TransformerForResource(GroupResource)` 选择不同 transformer——不同资源可用不同加密策略。
 
 #### lease 复用（`staging/.../etcd3/lease_manager.go` · `leaseManager.GetLease` `+0`）
@@ -294,7 +310,7 @@ GetLease(ttl)
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码回核**：本专题所有「符号+偏移」均在基准 `6bf0bfd51d7` 上用 `codegraph_explore` + `grep -n` 复核：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` 的 `Get`/`Create`/`Delete`/`DeleteOnce`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`/`GetList`/`prepareKey`/`txnError`/`getCurrentState`/`stateFromEtcdResponse`、`storage/txn.go` 的 `GuaranteedUpdate`/`refreshOnError`/`updateState`、`storage/interfaces.go` 的 `PrepareKey`、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go` 的 `OptimisticPut`、`lease_manager.go` 的 `GetLease`、`value/encrypt/identity/identity.go` 的 `identityTransformer.TransformToStorage`、`value/encrypt/envelope/kmsv2/envelope.go` 的 `envelopeTransformer.TransformToStorage`、`value/compression/compression.go` 的 `transformer.TransformToStorage`。文档内不写绝对行号，行号由读者按符号实时获取。
+- **代码回核**：本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 上用 grep 复核：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` 的 `Get`/`Create`/`Delete`/`DeleteOnce`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`/`GetList`/`prepareKey`/`txnError`/`getCurrentState`/`stateFromEtcdResponse`、`storage/txn.go` 的 `GuaranteedUpdate`/`refreshOnError`/`updateState`、`storage/interfaces.go` 的 `PrepareKey`、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go` 的 `OptimisticPut`、`lease_manager.go` 的 `GetLease`、`value/encrypt/identity/identity.go` 的 `identityTransformer.TransformToStorage`、`value/encrypt/envelope/kmsv2/envelope.go` 的 `envelopeTransformer.TransformToStorage`、`value/compression/compression.go` 的 `transformer.TransformToStorage`。文档内不写绝对行号，行号由读者按符号实时获取。
 - **生产实测**：**未实测** `[待运行验证]`。etcd txn 的实际 `ModRevision` 比较、加密 provider 行为、lease 到期清理均为代码推断，未在真实 etcd 集群抓包/查 key 验证。
 
 ### 3.2 已知缺口和待验证事项
@@ -302,7 +318,7 @@ GetLease(ttl)
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | 通用 `GuaranteedUpdate` 的 `refreshOnError` | 已回核 | 冲突/前置条件失败后的重读语义见 §2.7；`getCurrentState` 的 etcd 读细节未展开 |
-| `TransformToStorage` 的 provider 链 | 未深挖 | KMS/AES-gcm 等具体 provider 实现未读（只讲 storage 层调用点） |
+| `TransformToStorage` 的 provider 链 | **已补 AES-GCM**（§2.7） | gcm 密文布局 [nonce\|ct+tag]、AAD=key、静态 vs HKDF 唯一密钥两种 nonce 策略、CBC 变体；KMS envelope 只讲调用点 |
 | etcd lease 续期 | 未深挖 | `leaseManager` 如何续期、到期清理时序未读 |
 | watch 推送 | 不在范围 | 写入后的 watch 广播属 watch 链路，本专题不覆盖 |
 | `GetList` 分块/流式/续读 | 部分回核 | `GetList`/`pagedChunks`/`streamChunks`/`shouldStream` 入口已核对；`appendChunk` 过滤与 continue token 生成细节未展开 |
