@@ -184,17 +184,68 @@ CronJob 入队 → sync (:214) → syncCronJob (:449)
 
 **未实测** `[待运行验证]`。tracking finalizer 精确计数窗口、CronJob 错过调度判定（missed 计数）、并发策略实际行为均为代码推断，未在真实集群观测。
 
-### 5.3 已知缺口
+### 5.3 Job 退避的精确时间点（`backoff_utils.go`，补缺口）
+
+Job 重建失败 Pod 前要先等一段退避时间。剩余时间计算 `getRemainingTimeForFailuresCount+0`：
+
+```text
+getRemainingTimeForFailuresCount(clock, defaultBackoff, maxBackoff, failuresCount, lastFailureTime)
+├── failuresCount == 0 → 0（无失败，立即重建）
+├── backoffDuration = defaultBackoff
+├── for i in 1 .. failuresCount-1:                      ← 注意是 failuresCount-1 次翻倍
+│     backoffDuration *= 2
+│     若 >= maxBackoff → 钉在 maxBackoff 并 break        ← 指数封顶
+├── elapsed = clock.Since(lastFailureTime)
+├── backoffDuration < elapsed → 0                       ← 已过退避期，立即重建
+└── 否则 → backoffDuration - elapsed                    ← 还要等这么多
+```
+
+**三个要点：**
+1. **翻倍次数是 `failuresCount-1`**：第 1 次失败用 `defaultBackoff`（不翻倍），第 2 次翻 1 次（2×），第 3 次 2 次（4×）……
+2. **封顶后不再增长**：到 `maxBackoff` 就 break，之后每次失败都只等 `maxBackoff`。
+3. **剩余时间 = 退避总长 − 距上次失败已过时间**——控制器每轮 sync 都会重算，已等够就放行。
+
+**per-index 变体**（`getRemainingTimePerIndex+0`）：Indexed Job 按 index 单独退避，失败次数从该 index 最后一个失败 Pod 的 `job-index-failure-count` annotation 读（`getIndexAbsoluteFailureCount` 后 **+1**），上次失败时间取该 Pod 的 finished time。
+
+### 5.4 Indexed Job 的 completion index 分配（`indexed_job_utils.go`，补缺口）
+
+Indexed Job 要给每个 Pod 分配一个唯一的 completion index（注入 `JOB_COMPLETION_INDEX` 环境变量）。待建 index 由 `firstPendingIndexes+0` 算：
+
+```text
+firstPendingIndexes(jobCtx, count, completions)
+├── active = getIndexes(activePods)                     已有活跃 Pod 占用的 index
+├── nonPending = succeededIndexes ∪ active
+│     （若 onlyReplaceFailedPods，再并入 terminating 的 index）
+│     若有 failedIndexes，也并入                        ← 这些 index 需要「补建」
+├── candidate = 0
+├── 遍历 nonPending 的有序区间：
+│     ├── [candidate, sInterval.First) 里没被占用的 → 依次作为待建 index
+│     └── candidate 跳到 sInterval.Last+1            ← 跳过已完成/活跃的整段
+└── 尾部 [candidate, completions) 里补足到 count 个
+```
+
+**语义**：优先填「尚未被任何 Pod 占用的最小 index」，跳过已 succeeded/active/terminating 的整段区间——保证每个 index 恰好一个 Pod，失败的 index 会被重新分配补建。count 是本轮允许新建的 Pod 数（受 `parallelism` 约束）。
+
+### 5.5 Success Policy 的判定（`success_policy.go`，补缺口）
+
+Indexed Job 可配 `SuccessPolicy` 提前判成功（不必等所有 completions 跑完）。`matchSuccessPolicy+0`：
+- 遍历 `successPolicy.Rules`，每条 rule 由 `succeededIndexes`（显式列出的 index 集合）+ `succeededCount`（成功数阈值）组成。
+- `matchSucceededIndexesRule+0` 判单条 rule：规则里列的 index 是否都已在 `succeededIndexes` 里（或成功数达标）。
+- 任一 rule 命中 → `matchSuccessPolicy` 返回 `("SuccessCriteriaMet", true)`；随后 `hasSuccessCriteriaMetCondition+0` 把它写成 Job 的 `SuccessCriteriaMet` condition。
+
+**意义**：允许「前 N 个 index 成功就算整体成功」，剩余 index 不再补建——适合「分片跑、有一个成功即可」的场景。
+
+### 5.6 已知缺口
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| Indexed Job | 未深挖 | `indexed_job_utils.go` 的 completion index 分配未读 |
-| Success Policy | 未深挖 | `success_policy.go` 的 success 判定（如按 index）未展开 |
-| backoff 细节 | 未深挖 | `backoff_utils.go` 的退避时间点计算未逐行读 |
+| Indexed Job | **已补**（§5.4） | firstPendingIndexes 按「最小未占用 index」分配，跳过 succeeded/active/terminating 整段 |
+| Success Policy | **已补**（§5.5） | matchSuccessPolicy 任一 rule 命中即 SuccessCriteriaMet |
+| backoff 细节 | **已补**（§5.3） | 指数翻倍 failuresCount-1 次、封顶 maxBackoff、剩余=总长−已过时间；per-index 变体读 annotation |
 | CronJob 时区/夏令时 | 未深挖 | `TimeZone` 字段的 cron 解析细节未读 |
 | Job Pod 删除选择 | 未深挖 | `activePodsForRemoval` 的选择优先级未展开 |
 
-### 5.4 修改联动
+### 5.7 修改联动
 
 - 改精确计数 → tracking finalizer 逻辑（tracking_utils.go / `trackJobStatusAndRemoveFinalizers`），同步本文 §2.3。
 - 改周期调度 → `syncCronJob`/`mostRecentScheduleTime`，同步 §3.2。
