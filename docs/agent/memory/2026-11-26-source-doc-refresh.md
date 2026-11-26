@@ -79,7 +79,19 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。本轮 5 篇，各一 commit，共修 **5 处真实语义错误 + 补 3 处遗漏机制**（旧文档写错/漏写，非行号漂移）。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。两批共 **8 篇**，各一 commit，共修 **10 处真实语义错误 + 补 10+ 处遗漏机制**（旧文档写错/漏写，非行号漂移）。
+
+## 第二批（续 thinness 序）
+| 篇目 | 加深前 | 加深后 | 修的真实错误 |
+|---|---|---|---|
+| scheduler过滤打分框架 | 237行/~30处行号 | 276行/✗=0 | **接口路径错**：扩展点接口在 `staging/.../kube-scheduler/framework/interface.go`(1179行)，不在 `pkg/scheduler/framework/interface.go`(560行无这些接口)；补 §3.4 SignPlugin/OpportunisticBatching(KEP-5598) 整条机制 |
+| 设备插件注册与Allocate | 182行/0锚/0例 | 245行/✗=0 | 基准滞留 `782c049`；包路径 `devicemanager`→`cm/devicemanager`；CRI makeDevices 行号 498→517；补 §7 GPU 例子+异常、§8 NUMA topology hints(填缺口) |
+| garbage-collector依赖图 | 236行 | 279行/✗=0 | **partitionDependents 标错**（拆 owner 身份匹配，非 blocking/non-blocking；且是自由函数）；**uid_cache 标错**（缓存「已确认不存在 owner」，非防重复删除）；补 §6.2 getAlternateOwnerIdentity(owner 重建身份对齐) |
+
+## 第二批独有发现
+6. **scheduler 扩展点接口在 staging**：`pkg/scheduler/framework/interface.go` 只有 560 行且无 PreFilterPlugin 等，真身在 `staging/src/k8s.io/kube-scheduler/framework/interface.go`。旧文档所有 `interface.go:NNN` 锚点路径都是错的（行号碰巧对上 staging）。
+7. **OpportunisticBatching 硬约束**：任一启用的 Filter/Score 插件没实现 `SignPlugin` → 对所有 Pod 关闭批处理。GetNodeHint 先重查上一节点、命中则重打分竞争，用不上就丢弃缓存状态。
+8. **GC owner 重建身份对齐**：`getAlternateOwnerIdentity` 在 owner 删了重建（同名新 UID）时，找同 UID 不同坐标的「替身身份」对齐 dependent 引用，含 cluster-scoped 清 namespace——避免误删重建 owner 的孩子。
 
 ## 基准核对
 - 文档基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`；当前 HEAD `95f66635edfbfdd8778a63cfb44557105a2e7432`。
@@ -112,6 +124,6 @@ python3 docs/sourceReader/.progress/sr_tools.py verify $ALL 2>&1 | grep -E '^总
 ```
 
 ## 遗留与后续
-- 加深按 thinness 序推进，本轮完成 5 篇（含 informer-resync机制，其 14 处残留行号已全转符号+偏移）；下一批候选：scheduler过滤打分框架(16处残留行号)、设备插件注册与Allocate(10)、etcd3写入路径、replicaset副本控制。
+- 加深按 thinness 序推进，两批共完成 8 篇（etcd-watch、kubelet-volume-manager、CRD-conversion-webhook、conntrack、informer-resync、scheduler过滤打分、设备插件注册、GC依赖图）；下一批候选：deployment滚动更新、replicaset副本控制、etcd3写入路径、kubelet-image-pull背压、daemonset控制器。
 - 全库仍有约 120 处 `file.go:行号` 残留（用户本轮未选「清除残留行号」，仅选「加深内容」），未处理。
 - 生产实测项仍全部 `[待运行验证]`。
