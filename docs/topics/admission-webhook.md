@@ -173,12 +173,49 @@ POST /api/v1/namespaces/default/pods
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| reinvocation 细节 | 未深挖 | mutating 多轮 reinvocation 的触发条件未逐行读 |
-| namespaceSelector 匹配 | 未深挖 | webhook 规则匹配（selector/rules/verbs）细节未展开 |
-| failurePolicy 实现 | 未深挖 | Ignore/Fail 的精确分支未读 |
+| reinvocation 细节 | **已补**（§7.4） | 改对象才 RequireReinvoking；只重调 IfNeeded 且之前调过的；不补调首轮跳过的 |
+| namespaceSelector 匹配 | **已补**（§7.4） | namespaceMatcher + objectMatcher + rules/verbs；MatchPolicy=Equivalent 按等价版本再匹配 |
+| failurePolicy 实现 | **已补**（§7.4） | Ignore=fail open（父 ctx 取消仍返 Timeout）；Fail=NewInternalError 拒绝 |
 | conversion webhook | 见 CRD 专题 | CRD 多版本转换 webhook 未在本专题覆盖 |
 
-### 7.4 修改联动
+### 7.4 failurePolicy / reinvocation / selector 匹配（补缺口）
+
+**① failurePolicy 的精确分支（`mutating/dispatcher.go` · `a.Dispatch+61` 判 ignoreClientCallFailures、`+98~+121` 分支）**
+```text
+ignoreClientCallFailures := hook.FailurePolicy != nil && *hook.FailurePolicy == Ignore
+调用 webhook 出错且是 ErrCallingWebhook 时：
+├── Ignore → fail open
+│     ├── 错误是 context.Canceled → 只打 Warning（不计入 fail-open 指标）
+│     ├── 其它 → "failing open" Warning + ObserveWebhookFailOpen + 加 failedOpen 注解
+│     └── select ctx.Done(): 父 ctx 取消/超时 → NewTimeoutError；否则 continue（跳过此 webhook）
+└── Fail → fail closed → NewInternalError（拒绝请求）
+```
+**关键区分**：`Ignore` 不是无脑放行——父 context 已取消/超时时即使 Ignore 也返 TimeoutError，只有「单个 webhook 超时、父 context 还在」才 continue。
+
+**② mutating 多轮 reinvocation（`mutating/dispatcher.go` · `a.Dispatch+0` 内）**
+```text
+├── IsReinvoke() 且 IsOutputChangedSinceLastWebhookInvocation(obj) →
+│     RequireReinvokingPreviouslyInvokedPlugins()   ← in-tree 插件改了对象,需重调之前合格 webhook
+├── defer SetLastWebhookInvocationOutput(obj)        ← 记录本轮输出供下轮比对
+├── 遍历 hooks：
+│     ├── IsReinvoke() 且 !ShouldReinvokeWebhook(uid) → continue
+│     │     ↑ 首轮因 label 不匹配被跳过的 webhook,即使 label 后来匹配,reinvoke 也不补调
+│     ├── 调用后若 changed → RequireReinvokingPreviouslyInvokedPlugins + SetShouldReinvoke
+│     └── ReinvocationPolicy == IfNeeded → AddReinvocableWebhookToPreviouslyInvoked(uid)
+```
+**两个必保持语义**：只有 `ReinvocationPolicy=IfNeeded` 的 webhook 才进「可被重调」集合（默认 Never 不重调）；reinvocation **不补调首轮被跳过的 webhook**，只重调「之前调过且标记为 IfNeeded」的。
+
+**③ selector / rules 匹配（`generic/webhook.go` · `ShouldCallHook` 内 namespaceMatcher/objectMatcher/MatchPolicy）**
+```text
+ShouldCallHook:
+├── namespaceMatcher.MatchNamespaceSelector(h, attr)   ← namespaceSelector
+├── objectMatcher.MatchObjectSelector(h, attr)         ← objectSelector
+├── rules/verbs 匹配（operations/resources/apiGroups/apiVersions）
+└── invocation == nil 且 MatchPolicy == Equivalent → 按等价 group/version 再匹配
+```
+`MatchPolicy=Equivalent` 允许 webhook 声明 `extensions/v1beta1` 也能收到 `apps/v1` 的请求（同 group 等价版本）。
+
+### 7.5 修改联动
 
 - 改 mutating 分发 → `mutatingDispatcher.Dispatch`/`callAttrMutatingHook`，同步本文 §2。
 - 改 validating 分发 → `validatingDispatcher.Dispatch`，同步 §3。
