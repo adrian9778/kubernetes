@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十八批共 **46 次 deepening commit，覆盖 29 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十八批共 **45 次 deepening commit，覆盖 55 个不同 topic**（含此前会话已覆盖的篇目；本 session 新增/加深 30 篇）（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
 
 ## 第十二批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
