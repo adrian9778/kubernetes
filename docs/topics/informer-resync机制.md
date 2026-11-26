@@ -211,16 +211,51 @@ sharedIndexInformer.Run
 - **代码回核**：本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26）上复核（`sharedProcessor.shouldResync`、`processorListener.shouldResync`、`determineResyncPeriod`、`minimumResyncPeriod`、`sharedProcessor.distribute` 的 sync 分支、`addNotification`、`Sync DeltaType`、`sharedIndexInformer`、`handleDeltas`、`sharedProcessor.run` —— 全部以符号+偏移定位，行号用 offset 实时取）。相对旧基准 `782c049`，resync 机制相关符号的定义行与语义**零漂移**。
 - **生产实测**：**未实测** `[待运行验证]`。resync 的实际触发周期、`OnUpdate(old==new)` 的到达、以及控制器对 resync 的处理均为代码推断，未在真实集群观测。
 
-### 3.2 已知缺口和待验证事项
+### 3.2 relist 与 resync 的时序协作（补缺口）
+
+relist（Reflector ListAndWatch）与 resync（sharedProcessor）是**两条独立链路**，靠 DeltaFIFO + indexer 衔接：
+
+```text
+[relist 链路 - 数据平面]
+Reflector.ListAndWatch → r.list/watch → DeltaFIFO（写 Delta: Sync/Added/Updated/Deleted）
+  → controller.processLoop → Pop/PopBatch → handleDeltas/handleBatchDeltas
+       → processDeltas: 更新 indexer + distribute(obj, sync=false)
+
+[resync 链路 - 调谐平面]
+sharedProcessor.shouldResync 周期判定（FullResyncPeriod = resyncCheckPeriod）
+  → distribute(obj, sync=true)   ← 从 indexer 重投缓存对象，不写 DeltaFIFO、不碰 etcd
+```
+
+- **两者正交**：relist 对账「缓存 vs apiserver」（写 DeltaFIFO，经 indexer 再到 handler）；resync 对账「控制器 vs 缓存」（直接从 indexer 取，绕过 DeltaFIFO）。
+- **衔接点是 indexer**：relist 写进 indexer 的对象，被 resync 周期性重投——所以 resync 投的是「relist 最近一次对账后」的缓存快照。
+- **Reflector 的 `ShouldResync`/`ResyncPeriod` 在 shared informer 里是空转的**：sharedIndexInformer 把 ResyncPeriod 传给 Reflector，但真正的 resync 由 `sharedProcessor` 的 timer 驱动（§2.3）——Reflector 侧的 resync 字段是给非 shared 场景用的。这是个常见误解点。
+
+### 3.3 handleBatchDeltas / 批处理路径（`InOrderInformersBatchProcess`，补缺口）
+
+```text
+controller.processLoop                              controller.go:238
+├── useBatchProcess = Queue 是 QueueWithBatch
+│     && config.ProcessBatch != nil
+│     && featureGate InOrderInformersBatchProcess 开启      ← 三条件同时满足
+├── useBatchProcess → batchQueue.PopBatch(ProcessBatch, Process)   ← 一次弹一批
+└── 否则 → config.Pop(Process)                              ← 回落逐个处理
+```
+
+- **三个前置条件缺一不可**：Queue 实现 `QueueWithBatch` + 配了 `ProcessBatch`（`:62~67` 注释要求非 nil）+ `InOrderInformersBatchProcess` feature gate 开启。
+- **两条处理函数**：`handleDeltas+0`（逐个，`processDeltas`）vs `handleBatchDeltas+0`（批量，`processDeltasInBatch`）——两者**都先拿同一把 `s.blockDeltas` 锁**，所以批处理不会与逐个处理并发改 indexer。
+- `ProcessBatch` 语义（`:58` 注释）：一次处理一批 Delta，若非全部成功应返回 `TransactionError`——让调用方决定重试粒度（整批回滚重试 vs 单个）。
+- **对 resync 的意义**：批处理只改变「Delta → indexer → distribute」这段的吞吐，**resync 链路不走这里**（resync 直接 distribute(sync=true)），所以开不开批处理不影响 resync 的触发与投递。
+
+### 3.4 已知缺口和待验证事项
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | 精确 resync 周期 | `[待运行验证]` | 实际周期会向上取整到 check period 倍数，且两次间隔可能更长（注释 :169） |
-| relist 与 resync 的协作 | 未深挖 | relist（Reflector ListAndWatch）写 DeltaFIFO，resync 重投缓存——两者的时序交互未展开 |
-| handleBatchDeltas | 未深挖 | batch 处理路径（`InOrderInformersBatchProcess` feature gate）下的 resync 未展开 |
+| relist 与 resync 的协作 | **已补**（§3.2） | 两条正交链路靠 indexer 衔接；Reflector 的 ShouldResync/ResyncPeriod 在 shared informer 里空转，真正 resync 由 sharedProcessor timer 驱动 |
+| handleBatchDeltas | **已补**（§3.3） | 三前置（QueueWithBatch+ProcessBatch+gate）；与逐个路径共用 blockDeltas 锁；批处理不影响 resync 链路 |
 | 生产 resync 观测 | `[待运行验证]` | 未在真实集群观测 resync 触发频率与控制器反应 |
 
-### 3.3 修改联动清单、源码索引与关联文档
+### 3.5 修改联动清单、源码索引与关联文档
 
 **改动这块前必查：**
 - 改 `determineResyncPeriod` → 同步 `minimumResyncPeriod` 与 `AddEventHandlerWithResyncPeriod` 的文档注释。
