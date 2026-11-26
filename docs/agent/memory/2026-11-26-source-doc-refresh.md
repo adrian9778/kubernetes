@@ -79,7 +79,23 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十批共 **23 个不同篇目**，各一 commit，共订正 **30 处真实语义错误/遗漏** + 补 **58 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十一批共 **27 个不同篇目**，各一 commit，共订正 **34 处真实语义错误/遗漏** + 补 **68 处机制**。
+
+## 第十一批（按未填缺口数排序，批量清 1-2 缺口的小篇目）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| workqueue机制 | 2→0 | §9.3 queueMetrics 四钩子（latency=入队→开始处理、重复入队不覆盖 addTime）；§9.4 ParallelizeUntil（缓冲 channel 抢 chunk 做 work-stealing） |
+| job与cronjob周期调度 | 2→0 | §5.6 CronJob TimeZone（时区作 TZ= 前缀喂 cron 解析器，DST 由解析器跟随）；§5.7 activePodsForRemoval（Indexed 先删重复 index 项） |
+| leader-election机制 | 1→0 | tryCoordinatedRenew（Coordinated 下 leader 只续约；PreferredHolder≠"" = end of term 主动让位） |
+| informer-resync机制 | 2→0 | §3.2 relist/resync 正交链路（Reflector 的 ShouldResync 在 shared informer 里空转）；§3.3 handleBatchDeltas 三前置 |
+| kubelet-volume-manager | 5→3 | §6.5 pendingOperations 三级键去重（RWO attach 不带 nodeName）；§6.6 SELinux 6 Counter |
+| apiserver-discovery与OpenAPI | 4→2 | §6.4 ETag 缓存（Vary 防串缓存）；§6.5 storageversionhash（sha256 前 8 字节） |
+| admission-webhook | 3→0 | §7.4 failurePolicy（Ignore 非无脑放行）/reinvocation（不补调首轮跳过的）/selector（MatchPolicy=Equivalent） |
+
+## 第十一批独有发现
+31. **Reflector 的 ShouldResync/ResyncPeriod 在 shared informer 里是空转的**：sharedIndexInformer 把 ResyncPeriod 传给 Reflector，但真正的 resync 由 sharedProcessor 的 timer 驱动——Reflector 侧 resync 字段是给非 shared 场景用的，是个常见误解点。
+32. **admission webhook 的 `Ignore` 不是无脑放行**：`ignoreClientCallFailures` 时若父 context 已取消/超时仍返回 TimeoutError，只有「单个 webhook 超时、父 context 还在」才 continue——区分「父请求放弃」和「单个 webhook 慢」。
+33. **CronJob 时区不自算偏移**：把时区塞进 cron 表达式字符串（`TZ=<zone> <schedule>`）交给底层 cron 解析器，DST 自动跟随；这也是为什么用 location 名而非固定 UTC 偏移。
 
 ## 第十批（按未填缺口数排序）
 | 篇目 | 缺口 | 修的真实错误/补的机制 |
