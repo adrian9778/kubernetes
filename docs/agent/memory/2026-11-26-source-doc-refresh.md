@@ -79,7 +79,18 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。六批共 **16 篇**，各一 commit，共修 **20 处真实语义错误/遗漏 + 补 30 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。七批共 **18 篇**，各一 commit，共修 **22 处真实语义错误/遗漏 + 补 38 处机制**。
+
+## 第七批（按未填缺口数排序）
+| 篇目 | 缺口 | 修的真实错误/补的机制 |
+|---|---|---|
+| CRD建立与懒分发 | 4→0 | **缺口清零**：§6.5 subresource（StatusREST 强制 forceAllowCreate=false；ScaleREST 固定 autoscaling/v1 Scale）、§6.6 discovery（version/group 两级 handler，CRD 建立即注册、早于懒安装）；conversion 缺口链接到已深化篇 |
+| aggregator代理转发 | 4→0 | **缺口清零**：§5.5 AddAPIService（**路径订正：在 apiserver.go 非 handler_apis.go**）、serviceAvailable=APIService Available condition、aggregatorClusterRouting 委托 proxy.ResolveCluster、responder（Object 走 WriteRawJSON 不协商 content-type） |
+
+## 第七批独有发现
+20. **subresource 不允许「PUT 造对象」**：`StatusREST.Update` 显式传 `forceAllowCreate=false`（注释：subresources should never allow create on update）——不能靠 PUT /status 凭空建 CR。
+21. **聚合 API 可用性门控是 APIService 的 Available condition**：由 AvailableConditionController 依据聚合服务 endpoint 是否就绪驱动；`serviceAvailable=false` 时 `ServeHTTP` 在守卫处直接 503，根本不打到后端。
+22. **aggregator responder 不协商 content-type**：`Object` 走 `WriteRawJSON` 直接写 JSON，代码里留 TODO 点出「调用方要 protobuf 而写 JSON 会出问题」；`Error` 统一 503。
 
 ## 第六批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
