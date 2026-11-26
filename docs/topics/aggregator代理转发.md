@@ -106,7 +106,7 @@ ServeHTTP(w, req)                                          r.ServeHTTP+0
 
 ### 3.3 endpoint 解析（`ResolveEndpoint`）
 
-`serviceResolver.ResolveEndpoint(namespace, name, port)`（resolvers.go `aggregatorEndpointRouting.ResolveEndpoint+0` :45 / `aggregatorClusterRouting.ResolveEndpoint+0` :61）：把后端 Service 解析为可拨号的 Host（集群内 vs 集群外两种 routing）。
+`serviceResolver.ResolveEndpoint(namespace, name, port)`（resolvers.go `aggregatorEndpointRouting.ResolveEndpoint+0` :45 / `aggregatorClusterRouting` · `r.ResolveEndpoint+0` :61）：把后端 Service 解析为可拨号的 Host（集群内 vs 集群外两种 routing）。
 
 ### 3.4 用户身份透传（`NewAuthProxyRoundTripper`）
 
@@ -125,7 +125,7 @@ ServeHTTP(w, req)                                          r.ServeHTTP+0
 GET /apis/custom.metrics.k8s.io/v1beta1/...
 └── aggregator 路由匹配 APIService → proxyHandler.ServeHTTP（`staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go` · `proxyHandler.ServeHTTP` `+0`）
      ├── 守卫 1-5（local/不可用/transport 错/缺用户 → 早退）
-     ├── ResolveEndpoint（`staging/src/k8s.io/kube-aggregator/pkg/apiserver/resolvers.go` · `ResolveEndpoint` `+0`，`aggregatorEndpointRouting`/`aggregatorClusterRouting` 各一份）→ 后端 Service Host
+     ├── ResolveEndpoint（`staging/src/k8s.io/kube-aggregator/pkg/apiserver/resolvers.go` · `r.ResolveEndpoint` `+0`，`aggregatorEndpointRouting`/`aggregatorClusterRouting` 各一份）→ 后端 Service Host
      ├── 构造 location（https + Host + 原 Path/Query）
      ├── NewRequestForProxy 改写请求
      ├── NewAuthProxyRoundTripper 注入原始用户身份
@@ -147,6 +147,35 @@ GET /apis/custom.metrics.k8s.io/v1beta1/...
 
 ---
 
+## 5.5 APIService 注册/注销与可用性门控（补缺口）
+
+**`AddAPIService+0`（`apiserver.go`，非 handler_apis.go——订正）**：控制循环单线程调（注释：not thread-safe，slow moving API）。
+```text
+AddAPIService(apiService)
+├── proxyHandler 已存在（同 Name）→ updateAPIService(apiService)
+│     ├── openAPI/V3 聚合控制器 UpdateAPIService
+│     └── discoveryAggregationController.AddAPIService 前 setServiceAvailable()
+│           ↑ handlerCopy 是值拷贝，避免污染正在用的 handler
+└── 不存在 → 新建 proxyHandler 并挂到 /apis/<group>/<version> 路径
+```
+`RemoveAPIService` 反向：摘路径、清 openAPI/discovery、删 proxyHandlers 条目。
+
+**`serviceAvailable` 门控（`handler_proxy.go`）**——这是「聚合 API 能不能转发」的开关：
+```text
+proxyHandlingInfo.serviceAvailable（字段 :89）
+  ← newProxyHandler 初始化 :235
+      = apiregistrationv1apihelper.IsAPIServiceConditionTrue(apiService, Available)
+  ← 运行期 setServiceAvailable()+0（:209）置 true（不 thread-safe，仅控制循环调）
+ServeHTTP 早退守卫 :123：if !handlingInfo.serviceAvailable → 503（不转发）
+```
+- **判据是 APIService 对象的 `Available` condition**，而该 condition 由 AvailableConditionController 依据**聚合服务的 endpoint 是否就绪**来更新（`apiserver.go` · `CreateAggregatorConfig`/Server 初始化处，可用 `DisableRemoteAvailableConditionController` 关掉）。endpoint 没有 ready → condition=False → `serviceAvailable=false` → 请求直接 503，不打到后端。
+
+**`aggregatorClusterRouting` · `r.ResolveEndpoint+0`**：把 `<namespace>/<name>:<port>` 解析成真实 URL——委托 `proxy.ResolveCluster(r.services, ...)`（用 Service lister 查 ClusterIP/端口）。另有 `loopbackResolver`（`NewLoopbackServiceResolver+0`）特判 `default/kubernetes:443` → 指向 loopback host，用于本地 apiserver 自身。
+
+**`responder` 完整语义（`handler_proxy.go` · `type responder+0`，补缺口）**：实现 `rest.Responder`，把代理结果写回客户端：
+- `Object(statusCode, obj)` → `responsewriters.WriteRawJSON(statusCode, obj, w)`——**直接写原始 JSON**，不再走协商。注释 TODO 点出风险：**不做 content-type 协商**，若调用方要 protobuf 而这里写 JSON 会出问题。
+- `Error(w, req, err)` → `http.Error(w, err.Error(), 503)`——代理层一切错误统一 503（服务不可用语义），错误文本透传。
+
 ## 6. 验证与边界
 
 ### 6.1 代码回核
@@ -165,10 +194,10 @@ GET /apis/custom.metrics.k8s.io/v1beta1/...
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| AddAPIService/RemoveAPIService | 未深挖 | handlingInfo 的注册/注销控制循环未展开 |
-| serviceAvailable 判定 | 未深挖 | APIService 可用性（endpoint 就绪）判定细节未读 |
-| aggregatorClusterRouting | 未深挖 | 集群外 routing 的拨号细节未读 |
-| responder 完整语义 | 未深挖 | Object/Error 回调的完整处理未展开 |
+| AddAPIService/RemoveAPIService | **已补**（§5.5） | 单线程控制循环；已存在则 updateAPIService+setServiceAvailable（值拷贝），不存在则挂路径 |
+| serviceAvailable 判定 | **已补**（§5.5） | = APIService 的 Available condition（由 endpoint 就绪驱动）；false 则 ServeHTTP 早退 503 |
+| aggregatorClusterRouting | **已补**（§5.5） | ResolveEndpoint 委托 proxy.ResolveCluster（Service lister）；loopbackResolver 特判 default/kubernetes:443 |
+| responder 完整语义 | **已补**（§5.5） | Object 走 WriteRawJSON（不协商 content-type，有 TODO）；Error 统一 503 |
 
 ### 6.4 修改联动
 
