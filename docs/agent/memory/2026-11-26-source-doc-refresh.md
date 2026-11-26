@@ -79,7 +79,17 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。四批共 **13 篇**，各一 commit，共修 **17 处真实语义错误/遗漏 + 补 20+ 处机制**（旧文档写错/漏写/标错，非行号漂移）。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。五批共 **14 篇**，各一 commit，共修 **18 处真实语义错误/遗漏 + 补 24 处机制**。
+
+## 第五批（按「未填缺口数」排序，非 thinness）
+改用新排序信号：`grep -c '未深挖|未逐行读'` 找缺口最多的篇目，直接填真实缺口（比按行数挑更准）。
+| 篇目 | 缺口 | 修的真实错误 |
+|---|---|---|
+| kube-proxy规则生成 | 7→5 | 补 §7.4 sessionAffinity（recent 模块「先 rcheck 后 set」两段）、§7.5 healthcheck nodePort（200 判据=本地 endpoints≠0 且 kube-proxy 健康） |
+
+## 第五批独有发现
+15. **sessionAffinity 靠 iptables recent「先读后写」两段**：Service 链 `--rcheck --seconds StickyMaxAgeSeconds --reap` 排在概率负载均衡规则**之前**（否则概率规则先命中会绕过粘性），endpoint 链 `--set` 记客户端源 IP；列表名用 endpoint 链名按后端分桶。
+16. **healthcheck nodePort 的 200 判据是「与」**：本地 endpoints≠0 **且** kube-proxy 自身健康才 200，否则 503——LB 据此摘掉「没本地后端」的节点，避免流量进到无后端节点被丢。
 
 ## 第四批（续 thinness 序）
 | 篇目 | 加深前 | 加深后 | 修的真实错误 |
