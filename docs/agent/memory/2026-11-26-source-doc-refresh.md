@@ -79,7 +79,19 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。三批共 **10 篇**，各一 commit，共修 **14 处真实语义错误/遗漏 + 补 15+ 处机制**（旧文档写错/漏写/标错，非行号漂移）。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。四批共 **13 篇**，各一 commit，共修 **17 处真实语义错误/遗漏 + 补 20+ 处机制**（旧文档写错/漏写/标错，非行号漂移）。
+
+## 第四批（续 thinness 序）
+| 篇目 | 加深前 | 加深后 | 修的真实错误 |
+|---|---|---|---|
+| etcd3写入路径 | 343行(已很全) | 364行/✗=0 | 补 §2.7 AES-GCM provider（密文布局 [nonce\|ct+tag]、AAD=key、静态 vs HKDF 唯一密钥两种 nonce 策略）——填挂了两轮的「KMS/AES-gcm 未深挖」 |
+| kubelet-image-pull背压 | 192行/4缺口 | 245行/✗=0 | **重复的「## 7」章节**（关键保证/验证边界各一个 7）；补 §7 凭据惰性解析 + CRI 错误按前缀分类（gRPC 不能 errors.Is）+ maxParallelImagePulls 与 SerializeImagePulls 联动 |
+| daemonset控制器 | 218行/3缺口 | 245行/✗=0/?=0 | **cleanupHistory 行号错**（缺口表写 357，实为 356）；补 §3.3 syncNodes（burst cap+expectations 先行+slow-start）、§5.3 surge 按节点数+双0兜底（与 Deployment 同动机） |
+
+## 第四批独有发现
+12. **CRI 拉取错误只能按 message 前缀分类**：gRPC 远程错误不能用 `errors.Is`（grpc-go#3616），`evalCRIPullErr` 靠 `strings.HasPrefix` 匹配 `ErrRegistryUnavailable`/`ErrSignatureValidationFailed`，其余落 fallback `ErrImagePull`。
+13. **DaemonSet surge 与 Deployment 双0兜底同动机**：`updatedDesiredNodeCounts` 在 surge/unavailable 都为 0 时强制 unavailable=1，与 Deployment `ResolveFenceposts` 一致——防滚动卡死；分母不同（节点数 vs replicas）。
+14. **image pull 并发默认联动**：用户没显式设 `SerializeImagePulls` 时，`MaxParallelImagePulls>=2` 才自动并行，否则串行——设一个配置即得合理行为。
 
 ## 第三批（续 thinness 序）
 | 篇目 | 加深前 | 加深后 | 修的真实错误 |
