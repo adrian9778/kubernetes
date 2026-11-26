@@ -243,9 +243,47 @@ owner 删除（带 orphan finalizer）
 | owner 身份匹配拆分 | **已订正+补**（§6.1） | `partitionDependents` 拆的是 owner 身份匹配（非 blocking），blocking dependent 是另一概念 |
 | absentOwnerCache | **已订正+补**（§6.3） | `ReferenceCache` 缓存「已确认不存在的 owner 身份」，避免重复 dangling 查询（非防重复删除） |
 | owner 重建身份对齐 | **已补**（§6.2） | `getAlternateOwnerIdentity` + cluster-scoped namespace 清空处理 |
-| 动态资源（CRD）GC | 未深挖 | CRD 资源的 GC 监视器动态注册未展开 |
+| 动态资源（CRD）GC | **已补**（见动态资源节） | 周期性 discovery 对账 + restMapper.Reset + syncMonitors 差量增删监视器；CRD 建立即被 GC，删除则停 monitor |
 
-### 7.4 修改联动
+#### 7.4.1 动态资源（CRD）的 GC 监视器注册（补缺口）
+
+GC 不是启动时固定监听一组资源，而是**周期性跟 discovery 对账、动态增删监视器**——这正是它能 GC 任意 CRD 的原因。
+
+**驱动循环（`garbagecollector.go` · `syncMonitors` 调用点，`:216~260`）：**
+```text
+周期 run（period）：
+├── newResources = 从 discovery 取当前所有可删除资源（含新建 CRD 的 GVR）
+├── 打印 diff(oldResources, newResources)
+├── gc.restMapper.Reset()          ← 注释：Reset 会使底层 discovery client 失效（leaky abstraction）
+├── gc.resyncMonitors(logger, newResources)
+│     ├── dependencyGraphBuilder.syncMonitors(newResources)
+│     └── dependencyGraphBuilder.startMonitors()
+├── WaitForNamedCacheSyncWithContext(period) 等 dependencyGraphBuilder.IsSynced
+│     超时 → GarbageCollectorResourcesSyncError 指标（但不阻塞，下轮再试）
+└── oldResources = newResources    ← 即使 cache sync 超时也记录，后续轮次若资源被删会停掉其 monitor
+```
+
+**`gb.syncMonitors+0`（`graph_builder.go:250`）——差量增删监视器：**
+```text
+syncMonitors(resources)
+├── monitorLock.Lock()
+├── toRemove = gb.monitors（旧的全部先假定要删）
+├── for resource in resources:
+│     ├── 在 ignoredResources 里 → skip（GC 故意不监听的资源）
+│     ├── 旧 monitors 已有 → current[resource]=m 保留，kept++
+│     └── 没有 → restMapper.KindFor(resource) 查 Kind
+│           → controllerFor(resource, kind) 建新 informer，added++
+│           KindFor 失败 → 记 error 继续（可能 CRD 刚建、restMapper 还没刷新）
+└── 未被保留的 toRemove → 停掉（CRD 被删了）
+```
+
+**三个必保持的语义：**
+1. **CRD 建立后 GC 自动开始 GC 它的实例**——因为每轮都重新 discovery 并 `syncMonitors` 补建 informer；CRD 删除后对应 monitor 被停掉（`toRemove` 未保留的）。
+2. **restMapper.Reset() 与 discovery 是两个不同时刻的客户端**（`:228~233` 注释）——`newResources` 可能含 restMapper 还没映射的资源，这种要等下一轮 restMapper 刷新才能建 monitor（`KindFor` 失败仅记 error、不致命）。
+3. **cache sync 超时不致命**——GC worker 不再硬等 cache synced，只保留周期性检查提供日志与指标；monitor 状态仍被跟踪，便于后续停止已删资源的 monitor。
+
+### 7.5 修改联动
+
 
 - 改依赖图装配 → `processGraphChanges`/`addDependentToOwners`/`partitionDependents`，同步本文 §2、§6.1。
 - 改删除策略判定 → `attemptToDeleteItem`，同步 §3.2。
@@ -254,7 +292,7 @@ owner 删除（带 orphan finalizer）
 
 **关联文档：** [15-garbage-collector垃圾回收](../sourceReader/15-garbage-collector垃圾回收.md)（GC 全貌）、[12-deployment控制器](../sourceReader/12-deployment控制器.md)（Deployment→RS→Pod 依赖链）、[08-controller副本控制](../sourceReader/08-controller副本控制.md)（ReplicaSet）。
 
-### 7.5 基准同步核对（`6bf0bfd` → HEAD `95f66635edf`，2026-11-26）
+### 7.6 基准同步核对（`6bf0bfd` → HEAD `95f66635edf`，2026-11-26）
 
 GC 包（`pkg/controller/garbagecollector/`）从 `6bf0bfd` 到当前 HEAD `95f66635edf` **零改动**（区间内非 docs 代码 0 文件变更），本文档结论与锚点无需改写。当前 HEAD 上 grep 复核关键锚点，定义行与本文档记录**逐一吻合**：
 
