@@ -226,12 +226,35 @@ versionDiscoveryHandler.ServeHTTP+0
 | 缺口 | 性质 | 说明 |
 |---|---|---|
 | conversion webhook | **已链接**（[CRD-conversion-webhook](CRD-conversion-webhook.md)） | 单独成篇讲透，本篇不重复 |
-| CRD validation schema | 未深挖 | OpenAPIV3Schema 校验细节未读 |
+| CRD validation schema | **已补**（见 validation schema 节） | OpenAPIV3Schema 先转 structural schema（NewStructural）；PreserveUnknownFields=false 才 DeepCopy+PruneDefaults；按 version 分别建 |
 | subresource（status/scale） | **已补**（§6.5） | 按 CRD 声明条件注册；StatusREST 强制 forceAllowCreate=false；ScaleREST 固定 autoscaling/v1 Scale + 三 JSONPath |
 | customresource_discovery | **已补**（§6.6） | version/group 两级 discovery handler + discoveryLock map；CRD 建立即注册，早于懒安装 |
 | 聚合层 APIService | 见 api-server 专题 | APIService 代理在本专题不覆盖 |
 
-### 7.4 修改联动
+#### 7.4 CRD validation schema 的处理（OpenAPIV3Schema，补缺口）
+
+CRD 的 `OpenAPIV3Schema` 不是直接拿来校验，而是先**转成 structural schema** 再用于剪裁/默认化/校验（`customresource_handler.go` · `getOrCreateServingInfoFor` 内 `:664~686`）：
+
+```text
+for each version v in crd.Spec.Versions:
+├── val = v.Schema（OpenAPIV3Schema）
+├── Convert_v1_CustomResourceValidation_To_internal(...)   v1 -> internal
+├── s = structuralschema.NewStructural(internalValidation.OpenAPIV3Schema)
+│     ↑ 把任意 JSON Schema 转成「结构化」schema（每个节点有确定类型）
+├── !crd.Spec.PreserveUnknownFields：
+│     ├── s = s.DeepCopy()                                  不完全拥有 s（defaults 未深拷贝），先拷贝
+│     └── structuraldefaulting.PruneDefaults(s)             剪掉无法落到 structural 的 default
+└── structuralSchemas[v.Name] = s                           按 version 存
+```
+
+**三个必保持的语义：**
+1. **`PreserveUnknownFields` 决定是否剪裁**：为 false（默认，结构化模式）时才 DeepCopy + PruneDefaults——剪掉 structural 无法表达的 default，保证剪裁语义一致；为 true（旧式）则保留原 schema 不剪。
+2. **NewStructural 是校验前的关键转换**：任意 OpenAPIV3Schema 可能含 structural 无法表达的字段，转换失败时若 `!PreserveUnknownFields` 会返回 "server could not properly serve the CR schema"（注释：正常应被 validation 拦住，走到这是编程错误）。
+3. **按 version 分别建 structuralSchemas**：每个 version 有自己的 schema，CR 请求按其 API version 选对应 schema 校验/剪裁。
+- 这套 structural schema 正是 §6.6 CRD OpenAPI 发布的底座——发布的 OpenAPI 也源自这里转换出的 schema。
+
+### 7.5 修改联动
+
 
 - 改懒分发 → `crdHandler.ServeHTTP`/`getOrCreateServingInfoFor`，同步本文 §2。
 - 改 establish → `EstablishingController.sync`，同步 §4。
