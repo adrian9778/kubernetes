@@ -79,7 +79,7 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 # 追加轮：给现有篇目「加深内容」（2026-11-26，HEAD `95f66635edf`）
 
 ## 一句话结论
-代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十七批共 **43 次 deepening commit，覆盖 26 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
+代码相对文档基准 `6bf0bfd51d7` **零漂移**（`6bf0bfd..HEAD` 61 提交全为 docs，非 docs 代码改动 0 文件），故本轮不做同步，改为按「先生产后开发」双层骨架**加深既有篇目**。十八批共 **46 次 deepening commit，覆盖 29 个不同 topic**（`git log 6bf0bfd..HEAD --grep='deepen\|fill\|pin to HEAD'` 去重 topic 核对），共订正 **37 处真实语义错误/遗漏** + 补 **74 处机制**。
 
 ## 第十二批（按未填缺口数排序）
 | 篇目 | 缺口 | 补的机制 |
@@ -119,6 +119,19 @@ grep -ohE '[A-Za-z0-9_./-]+\.go:[0-9]+' <doc.md> | wc -l   # 0
 | 优先级与公平性流控 | 2→0 | 席位借还（EMA 平滑 0.977 + [minCurrentCL,maxCL] 区间）；FlowSchema status server-side apply 冲突退避 |
 | api-server | 2→1 | RBAC 决策（**订正：聚合由 clusterroleaggregation controller 做非 authorizer**） |
 | kubelet探针机制 | 6→3 | container-bound worker 生命周期四函数；container-bound vs pod 级 UpdatePodStatus 行为边界 |
+
+## 第十八批（扫尾，清单缺口篇目）
+| 篇目 | 缺口 | 补的机制 |
+|---|---|---|
+| etcd3写入路径 | 2→1 | etcd lease 复用/续期（GetLease 三重复用条件 + 新 lease 多要 reuseDurationSeconds 余量 + 计数重置为 1） |
+| 设备插件注册与Allocate | 1→0 | CDI 设备（makeCDIDevices 只传 Name，与 makeDevices 分工 devices vs cdi_devices 字段） |
+| CRD建立与懒分发 | 1→0 | CRD validation schema（OpenAPIV3Schema 先转 structural schema，PreserveUnknownFields=false 才 PruneDefaults） |
+| kubelet探针机制 | 表格 | 更新 container-bound 缺口标记（§3.3 上轮已补，漏改表格） |
+
+## 第十八批独有发现
+49. **CRD OpenAPIV3Schema 不直接校验**：先经 `structuralschema.NewStructural` 转成结构化 schema（每节点确定类型），`PreserveUnknownFields=false`（默认）才 DeepCopy+PruneDefaults 剪掉无法表达的 default——这是 CR 剪裁/默认化/校验与 OpenAPI 发布的共同底座。
+50. **etcd lease 复用计数重置为 1 而非 0**：新 lease 一 Grant 出来就已经挂了当前这一个对象，所以 `leaseAttachedObjectCount=1`；且新 lease 多要 `reuseDurationSeconds` 余量让后续对象挤进剩余生命周期。
+51. **CDI 设备与传统设备走 CRI 不同字段**：`makeCDIDevices` 只传 Name（设备节点/挂载由运行时按 CDI spec 解析），传统 `makeDevices` 传 hostPath/permissions——两者分别进 CRI config 的 `cdi_devices` vs `devices`。
 
 ## 第十六~十七批独有发现
 45. **RBAC 聚合不在 authorizer 侧**：ClusterRoleAggregationController.syncClusterRole 按 ClusterRoleSelectors 收集源 ClusterRole 的 PolicyRule、去重（ruleExists）后 server-side apply 回被聚合角色；clusterrole/strategy.go 只校验 label selector 合法性不做聚合——「校验在 registry、聚合在 controller」。
