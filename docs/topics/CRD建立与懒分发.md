@@ -166,6 +166,46 @@ Delete(...)                                           r.Delete
 
 ---
 
+### 6.5 subresource（status/scale）的 REST 处理（补缺口）
+
+CR storage 在 `NewStorage+0` 里按 CRD 是否声明 subresources 决定挂不挂 status/scale（`pkg/registry/customresource/etcd.go`）：
+
+```text
+CustomResourceStorage{ Resource, Status *StatusREST, Scale *ScaleREST }
+├── CRD 声明了 status subresource → storage.Status = &StatusREST{store: &statusStore}
+│     ↑ statusStore = store 的一个副本，把可写路径限制在 .status
+└── 声明了 scale subresource → storage.Scale = &ScaleREST{
+        specReplicasPath, statusReplicasPath, labelSelectorPath, parentGV }   ← 路径来自 CRD spec
+```
+
+**两个 subresource 的关键约束：**
+- **StatusREST**（`type StatusREST+0`）：`New()` 返回原 CR 类型；`Update+0` 调底层 store.Update 时**显式传 `forceAllowCreate=false`**——注释明说「subresources should never allow create on update」，即不能靠 PUT /status 凭空造出一个 CR。`GetResetFields` 委托给 store，保证 status 子路径的 fieldManager 归属正确。
+- **ScaleREST**（`type ScaleREST+0`）：`GroupVersionKind` 固定返回 `autoscaling/v1 Scale`（让 CR 在 HPA 眼里就是个可伸缩对象）；`New()` 返回 `&autoscalingv1.Scale{}`。它靠 CRD 里配的三个 JSONPath（`specReplicasPath`/`statusReplicasPath`/`labelSelectorPath`）在 CR 原文和 Scale 抽象之间做映射——`scaleFromCustomResource+0` 负责从 CR 抽出 Scale。
+
+**意义**：status/scale 不是通用逻辑，而是按 CRD 声明**条件注册**的独立 REST handler，且各自把可写范围收窄（status 只能写 .status、scale 只能动 replicas）。
+
+### 6.6 CRD 的 discovery（/apis 列表）生成（补缺口）
+
+CRD 的 discovery 由两个 handler 承接（`pkg/apiserver/customresource_discovery.go`），都靠一把 `discoveryLock`（RWMutex）保护一张 map，CRD 建立/删除时动态增删：
+
+| handler | 匹配路径 | map 键 | 值 |
+|---|---|---|---|
+| `versionDiscoveryHandler` | `/apis/<group>/<version>`（`pathParts` 长度 3 且首段为 `apis`） | `schema.GroupVersion` | `discovery.APIVersionHandler` |
+| `groupDiscoveryHandler` | `/apis/<group>`（`pathParts` 长度 2） | group 字符串 | `discovery.APIGroupHandler` |
+
+```text
+versionDiscoveryHandler.ServeHTTP+0
+├── splitPath → 校验 /apis/<group>/<version>，否则 next
+├── getDiscovery(GroupVersion{group,version})   RLock 读 map
+│     └── 命中 → discovery.ServeHTTP（列出该 GV 下所有 CR 的 APIResource）
+│     └── 未命中 → 404
+└── setDiscovery / removeDiscovery              写时加写锁（CRD establish/删除时调）
+```
+
+**与懒分发的关系**：`crdHandler` 只在**第一次 CR 请求**时才 `getOrCreateServingInfoFor` 懒安装 storage（见 §2.4）；而 discovery 是 CRD **建立时**就由 establish 流程 `setDiscovery` 注册好的。所以「/apis 列表能列出来」早于「CR storage 就绪」——两者是两条独立链路，discovery 不触发懒安装。
+
+**conversion webhook 缺口**：多版本 CRD 的 `webhook_converter.go` 转换逻辑已在 [CRD-conversion-webhook](CRD-conversion-webhook.md) 单独成篇讲透（策略分派、webhook 调用链、六类失败、safe 包装拷贝范围），本篇不再重复。
+
 ## 7. 验证与边界
 
 ### 7.1 代码回核
@@ -185,10 +225,10 @@ Delete(...)                                           r.Delete
 
 | 缺口 | 性质 | 说明 |
 |---|---|---|
-| conversion webhook | 未深挖 | `webhook_converter.go` 的多版本转换未展开 |
+| conversion webhook | **已链接**（[CRD-conversion-webhook](CRD-conversion-webhook.md)） | 单独成篇讲透，本篇不重复 |
 | CRD validation schema | 未深挖 | OpenAPIV3Schema 校验细节未读 |
-| subresource（status/scale） | 未深挖 | Status/Scale REST 的具体处理未展开 |
-| customresource_discovery | 未深挖 | CRD 的 discovery（/apis 列表）生成未读 |
+| subresource（status/scale） | **已补**（§6.5） | 按 CRD 声明条件注册；StatusREST 强制 forceAllowCreate=false；ScaleREST 固定 autoscaling/v1 Scale + 三 JSONPath |
+| customresource_discovery | **已补**（§6.6） | version/group 两级 discovery handler + discoveryLock map；CRD 建立即注册，早于懒安装 |
 | 聚合层 APIService | 见 api-server 专题 | APIService 代理在本专题不覆盖 |
 
 ### 7.4 修改联动
