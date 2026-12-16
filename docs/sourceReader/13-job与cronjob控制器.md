@@ -2,7 +2,7 @@
 
 # Job 与 CronJob 控制器
 
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区 `.go` 干净），Go 1.27.4。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区 `.go` 干净），Go 1.27.5。
 > **层级**：第四层——函数级源码解析。
 > **范围**：Job 的 Pod 调谐与 tracking finalizer、完成/失败计数、退避；CronJob 的周期调度与并发策略。
 > **记法**：函数定义行记 `符号+0`，`符号+N` 表示自该函数定义行起第 N 行（仅 Job/CronJob 控制器函数）。类型与常量无偏移语义，记 `符号 @ 文件:行号`。
@@ -76,7 +76,7 @@ syncJob (+0 @ :929)
 - `exceedsBackoffLimit = jobCtx.failed > *job.Spec.BackoffLimit`（`syncJob+158`，**局部变量，非独立函数**；旧文档误标为独立函数，本次已更正）。
 - `pastBackoffLimitOnFailure+0 @ :1685`：按 Pod 的失败次数与退避时间判定（restart OnFailure 场景）。
 - `pastActiveDeadline+0 @ :1712`：Job 活跃时长超 `activeDeadlineSeconds`。
-- `newFailureCondition`（:1227）产出 `FailureTarget` 中间态条件；`trackJobStatusAndRemoveFinalizers` 内再转 `Failed`。
+- `newFailureCondition`（`pkg/controller/job/job_controller.go#(*Controller).newFailureCondition+0`（定义行 :1227））产出 `FailureTarget` 中间态条件；`trackJobStatusAndRemoveFinalizers`（`pkg/controller/job/job_controller.go#(*Controller).trackJobStatusAndRemoveFinalizers+0`（定义行 :1328））内再转 `Failed`。
 
 #### 函数：getPodsForJob
 **锚点：** `getPodsForJob+0 @ :880`
@@ -99,7 +99,7 @@ syncJob (+0 @ :929)
 #### 函数：trackJobStatusAndRemoveFinalizers
 **锚点：** `trackJobStatusAndRemoveFinalizers+0 @ :1328`
 **职责：** 写 Job status（Active/Ready/Succeeded/Failed、conditions）；Job 完成时摘除 Pod 上的 tracking finalizer。
-**摘 finalizer 链路：** `canRemoveFinalizer`（:1467）→ `flushUncountedAndRemoveFinalizers`（:1496）→ `removeTrackingFinalizerFromPods`（:1573，patch 用 `$deleteFromPrimitiveList/finalizers`）；收尾 `enactJobFinished`（:1617）/`recordJobFinished`（:1641）。
+**摘 finalizer 链路：** `canRemoveFinalizer`（`pkg/controller/job/job_controller.go#canRemoveFinalizer+0`（定义行 :1478，包级函数，非 `Controller` 方法））→ `flushUncountedAndRemoveFinalizers`（`pkg/controller/job/job_controller.go#(*Controller).flushUncountedAndRemoveFinalizers+0`（定义行 :1507））→ `removeTrackingFinalizerFromPods`（`pkg/controller/job/job_controller.go#(*Controller).removeTrackingFinalizerFromPods+0`（定义行 :1584），patch 用 `$deleteFromPrimitiveList/finalizers`）；收尾 `enactJobFinished`（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+0`（定义行 :1628））/`recordJobFinished`（`pkg/controller/job/job_controller.go#(*Controller).recordJobFinished+0`（定义行 :1652））。
 
 #### 其余函数锚点
 | 函数 | 锚点 | 职责 |
@@ -114,7 +114,7 @@ Job 失败后的重试受两层机制约束：**指数退避**（控制「多久
 
 **退避记录（`backoff_utils.go`）：**
 - `Struct：backoffRecord 偏移：+33`：`key`（Job key）、`failuresAfterLastSuccess int32`（自上次成功以来的失败数）、`lastFailureTime *time.Time`。
-- `backoffStore`（偏移：+39）用 `cache.Store` 按 Job key 存取；`newBackoffStore`（:70 附近）以 `backoffRecordKeyFunc` 为 keyFunc。
+- `backoffStore`（偏移：+39）用 `cache.Store` 按 Job key 存取；`newBackoffStore`（`pkg/controller/job/backoff_utils.go#newBackoffStore+0`（定义行 :80））以 `backoffRecordKeyFunc`（`pkg/controller/job/backoff_utils.go#backoffRecordKeyFunc+0`（定义行 :86））为 keyFunc。
 - `updateBackoffRecord`（偏移：+43）：key 不存在则 `Add`，存在则**就地更新**（复用旧对象指针，只改字段）。
 - `removeBackoffRecord`：Job 完成/删除时清理退避记录。
 
@@ -133,7 +133,7 @@ for i := 1; i < failuresCount; i++ {
 remaining = backoffDuration - clock.Since(lastFailureTime)
 // remaining < 0 → 0（已可创建替换 Pod）
 ```
-- 常量：`DefaultJobPodFailureBackOff = 10s`（:77）、`MaxJobPodFailureBackOff = 10min`（:79），均 `job_controller.go` 导出供测试。
+- 常量：`DefaultJobPodFailureBackOff = 10s`（`pkg/controller/job/job_controller.go#DefaultJobPodFailureBackOff+0`（定义行 :77））、`MaxJobPodFailureBackOff = 10min`（`pkg/controller/job/job_controller.go#MaxJobPodFailureBackOff+0`（定义行 :79）），均 `job_controller.go` 导出供测试。
 - 即失败 1 次退避 10s、2 次 20s、3 次 40s……封顶 10min。
 - Indexed Job 走 `getRemainingTimePerIndex`（偏移：+245）：从最后一个失败 Pod 的 `job-index-failure-count` 注解取该 index 的绝对失败数，按 index 独立退避。
 
@@ -144,7 +144,7 @@ remaining = backoffDuration - clock.Since(lastFailureTime)
 | `pastBackoffLimitOnFailure` | `pastBackoffLimitOnFailure+0 @ :1685` | `RestartPolicy=OnFailure` 场景：累加 Running/Pending Pod 的 InitContainer+Container `RestartCount`，`BackoffLimit==0` 时 `>0` 即超限，否则 `>=BackoffLimit` 超限 |
 
 **关键边界（源码可证）：**
-- `pastBackoffLimitOnFailure` **只对 `RestartPolicy=OnFailure` 生效**（:1688 非 OnFailure 直接 false）；`Never` 场景靠 `failed` 计数（`exceedsBackoffLimit`）判定。
+- `pastBackoffLimitOnFailure` **只对 `RestartPolicy=OnFailure` 生效**（`pkg/controller/job/job_controller.go#pastBackoffLimitOnFailure+1`（定义行 :1685）～ `+2`），非 OnFailure 直接 false）；`Never` 场景靠 `failed` 计数（`exceedsBackoffLimit`）判定。
 - `pastActiveDeadline`（紧随其后）：`ActiveDeadlineSeconds` 已设且未挂起时，`now - StartTime >= allowedDuration` 即超时终止；**挂起（suspended）的 Job 恒为 false**。
 - 退避未结束时不创建替换 Pod，而是 `enqueueSyncJobWithDelay` 延迟重排——避免 crashloop Pod 高频重建。
 
@@ -158,19 +158,19 @@ remaining = backoffDuration - clock.Since(lastFailureTime)
 Job 怎么从「Pod 跑完」走到「Job 标记 Complete/Failed」？这不是一步完成的——中间有**未计数 Pod 门控**、**terminating 门控**、**两段 condition 转换**。本节把这条落定流程拆开。
 
 **finishedCondition 的诞生（syncJob，jm.syncJob+156 ～ :1143）：**
-1. `jobCtx.finishedCondition = hasSuccessCriteriaMetCondition(&job)`（:1089）：先看是否已有 SuccessCriteriaMet condition（Indexed Job 的 successPolicy 满足）。
-2. 若无：把 FailureTarget condition 转成 Failed（:1097），或按 podFailurePolicy 新建 `JobFailureTarget`（:1101）。
-3. **BackoffLimit / Deadline 兜底**（:1105 ～ :1111）：`BackoffLimitExceeded`（:1109）、`DeadlineExceeded`（:1111）。
-4. **Indexed Job 的 failed indexes**（:1125 ～ :1129）：`MaxFailedIndexesExceeded`、`FailedIndexes`。
-5. **SuccessCriteriaMet**（:1135 ～ :1137）：成功策略满足 → `JobSuccessCriteriaMet` condition。
+1. `jobCtx.finishedCondition = hasSuccessCriteriaMetCondition(&job)`（调用点 `pkg/controller/job/job_controller.go#(*Controller).syncJob+160`（定义行 :929）；`hasSuccessCriteriaMetCondition` 定义在 `pkg/controller/job/success_policy.go#hasSuccessCriteriaMetCondition+0`（定义行 :50））。先看是否已有 SuccessCriteriaMet condition（Indexed Job 的 successPolicy 满足）。
+2. 若无：把 FailureTarget condition 转成 Failed（`pkg/controller/job/job_controller.go#(*Controller).syncJob+168`（定义行 :929）），或按 podFailurePolicy 新建 `JobFailureTarget`（`pkg/controller/job/job_controller.go#(*Controller).syncJob+172`（定义行 :929））。
+3. **BackoffLimit / Deadline 兜底**（`pkg/controller/job/job_controller.go#(*Controller).newFailureCondition+0`（定义行 :1227）的两个调用点：`BackoffLimitExceeded` 在 `pkg/controller/job/job_controller.go#(*Controller).syncJob+180`（定义行 :929）、`DeadlineExceeded` 在 `pkg/controller/job/job_controller.go#(*Controller).syncJob+182`（定义行 :929））。
+4. **Indexed Job 的 failed indexes**（`pkg/controller/job/job_controller.go#(*Controller).syncJob+196`（定义行 :929）～ `+200`）：`MaxFailedIndexesExceeded`、`FailedIndexes`。
+5. **SuccessCriteriaMet**（`pkg/controller/job/job_controller.go#(*Controller).syncJob+206`（定义行 :929）～ `+208`）：成功策略满足 → `JobSuccessCriteriaMet` condition。
 
 **落定门控（`enactJobFinished`，jm.enactJobFinished+0）：** 即使 finishedCondition 已定，也不立即落定——有两个门控：
-1. **未计数 Pod 门控**：`UncountedTerminatedPods` 里还有 succeeded/failed Pod 未被计数（`count > 0`）→ 延迟落定（:1635 ～ :1641）。这保证每个终止 Pod 都被精确计数一次（配合 tracking finalizer）。
-2. **terminating 门控**：`*jobCtx.terminating > 0`（还有正在删除的 Pod）→ 延迟落定（:1644 ～ :1649）。
+1. **未计数 Pod 门控**：`UncountedTerminatedPods` 里还有 succeeded/failed Pod 未被计数（`count > 0`）→ 延迟落定（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+7`（定义行 :1628）～ `+13`））。这保证每个终止 Pod 都被精确计数一次（配合 tracking finalizer）。
+2. **terminating 门控**：`*jobCtx.terminating > 0`（还有正在删除的 Pod）→ 延迟落定（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+11`（定义行 :1628）～ `+14`））。
 
 **两个门控都通过后：**
-- `ensureJobConditionStatus` 把 finishedCondition 写入 `job.Status.Conditions`（:1652）。
-- `finishedCond.Type == JobComplete` 时设 `job.Status.CompletionTime`（:1654 ～ :1656）。
+- `ensureJobConditionStatus`（`pkg/controller/job/job_controller.go#ensureJobConditionStatus+0`（定义行 :2146），包级函数）把 finishedCondition 写入 `job.Status.Conditions`；调用点在 `pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+16`（定义行 :1628）。
+- `finishedCond.Type == JobComplete` 时设 `job.Status.CompletionTime`（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+17`（定义行 :1628）～ `+19`））。
 
 **condition 的两段转换（syncJob :1085 注释）：**
 ```text
@@ -196,7 +196,7 @@ SuccessCriteriaMet (ConditionTrue) ──(同上)──▶  Complete
 **设计要点（源码可证）：**
 1. **两段 condition 而非一步终态**：先立 FailureTarget/SuccessCriteriaMet「意向」，等精确计数与 terminating 门控通过后再转终态——避免「Pod 还在删就 premature 标 Complete」。
 2. **未计数门控配合 tracking finalizer**：tracking finalizer 保证 kubelet 不会在 Job 计数前彻底删掉 Pod；未计数门控保证 Job 不在计数前落定。两者配合实现「恰好计数一次」。
-3. **CompletionTime 取 finishedCondition 的 LastTransitionTime**（:1655），使 Complete 时刻精确对应「最后一个 Pod 终止且被计数」的时刻。
+3. **CompletionTime 取 finishedCondition 的 LastTransitionTime**（`pkg/controller/job/job_controller.go#ensureJobConditionStatus` 调用点之后，约第 1655 行），使 Complete 时刻精确对应「最后一个 Pod 终止且被计数」的时刻。
 
 ### 4. tracking finalizer 机制
 - 常量 `JobTrackingFinalizer @ staging/src/k8s.io/api/batch/v1/types.go:45`（`labelPrefix + "job-tracking"`）：Pod 创建前注入 PodTemplate；带 finalizer 的 Pod 在 apiserver 上不会被提前彻底删除，保证 Job 控制器能统计到每一次 Pod 结束。
@@ -283,7 +283,7 @@ CronJob sync
 
 ### 验证
 - 证据索引：`docs/sourceReader/.progress/evidence/13.md`（2026-11-18 21:17+08:00 生成）。
-- 本轮核对：基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，自旧基准 `8893923` 起 168 提交）；`pkg/controller/job`、`pkg/controller/cronjob`、`pkg/util/parsers`、`staging/src/k8s.io/api/batch` 四处在该区间与 `6bf0bfd..HEAD`（49 提交）两次 diff 均为空，工作区无未提交改动，故正文锚点无需改写。codegraph 复核定义行未变：`syncJob` :929（体至 1225）、`manageJob` :1771、`getNewFinishedPods` :1751、`canRemoveFinalizer` :1478、`syncJobCtx` :152（含 `podGroup`/`ready`/`terminating`/`podsWithDelayedDeletionPerIndex`）、`syncCronJob` :449（体至 697）、`mostRecentScheduleTime` :100、`jobControlInterface` :81（injection.go）；`exceedsBackoffLimit` 仍为 `syncJob` 内局部变量（+158）。
+- 本轮核对：基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，自旧基准 `8893923` 起 168 提交）；`pkg/controller/job`、`pkg/controller/cronjob`、`pkg/util/parsers`、`staging/src/k8s.io/api/batch` 四处在该区间与 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD`（49 提交）两次 diff 均为空，工作区无未提交改动，故正文锚点无需改写。codegraph 复核定义行未变：`syncJob` :929（体至 1225）、`manageJob` :1771、`getNewFinishedPods` :1751、`canRemoveFinalizer` :1478、`syncJobCtx` :152（含 `podGroup`/`ready`/`terminating`/`podsWithDelayedDeletionPerIndex`）、`syncCronJob` :449（体至 697）、`mostRecentScheduleTime` :100、`jobControlInterface` :81（injection.go）；`exceedsBackoffLimit` 仍为 `syncJob` 内局部变量（+158）。
 - 未确认项：无（本文件全部锚点均已回源码验证，无 `[源码未确认]` 项）。
 
 [上一篇](12-deployment控制器.md) · [总目录](README.md) · [下一篇](14-daemonset控制器.md)

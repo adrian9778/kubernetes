@@ -3,7 +3,7 @@
 # DaemonSet 控制器
 
 > **层级**：第四层——函数级源码解析。
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。
 > **范围**：DaemonSet 如何把 Pod 与节点一一对应、节点准入判定、节点亲和性注入、surge 滚动更新。
 > **锚点记法**：`符号+偏移`，函数定义行 = +0，偏移 = 目标行 − 函数声明行（函数行含 `func` 关键字）。
 
@@ -86,7 +86,7 @@ flowchart TD
 
 **源码：** `NewDaemonSetsController+0`
 **职责：** 注册四类 informer handler（Node 事件进 nodeUpdateQueue，其余进主 queue），赋值 syncHandler=syncDaemonSet。
-**关键点：** 构造入参含 failedPodsBackoff（:165），字段赋值含 burstReplicas、nodeUpdateQueue、consistencyStore。
+**关键点：** 构造入参含 failedPodsBackoff（`pkg/controller/daemon/daemon_controller.go#NewDaemonSetsController+7`（定义行 :158）），字段赋值含 burstReplicas、nodeUpdateQueue、consistencyStore。
 
 ### 函数：Run
 
@@ -105,11 +105,11 @@ syncDaemonSet (+0)
 ├── 3. nodeLister.List (+43)
 ├── 4. constructHistory（`constructHistory+0`，cur/old ControllerRevision）(+75)
 ├── 5. expectations 未满足 → 跳过 manage 只更新 status (+81)
-├── 6. updateDaemonSet（:973）(+86)
-│      ├─ manage（:1003）
+├── 6. updateDaemonSet（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).updateDaemonSet+0`（定义行 :973））(+86)
+│      ├─ manage（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).manage+0`（定义行 :1003））
 │      ├─ rollingUpdate（`dsc.rollingUpdate+0`）
 │      └─ cleanupHistory（`dsc.cleanupHistory+0`）
-└── 7. updateDaemonSetStatus（:1211）(+87)
+└── 7. updateDaemonSetStatus（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).updateDaemonSetStatus+0`（定义行 :1211））(+87)
 ```
 
 **分支细节：**
@@ -120,7 +120,7 @@ syncDaemonSet (+0)
 
 **源码：** `dsc.updateDaemonSet+0`
 **职责：** 期望侧变更：manage 求节点-Pod 差集，rollingUpdate 处理滚动节奏，cleanupHistory 按 revisionHistoryLimit 删旧 ControllerRevision。
-**流程：** `manage`（:975）→ 若 expectations 满足则按 `UpdateStrategy.Type` 分派 `rollingUpdate`（:984）→ `cleanupHistory`（:995）。
+**流程：** `manage`（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).updateDaemonSet+1`（定义行 :973））→ 若 expectations 满足则按 `UpdateStrategy.Type` 分派 `rollingUpdate`（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).updateDaemonSet+11`（定义行 :973））→ `cleanupHistory`（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).updateDaemonSet+18`（定义行 :973））。
 
 ## 5. 节点-Pod 差集函数级
 
@@ -130,16 +130,16 @@ syncDaemonSet (+0)
 **职责：** 逐节点比对，产出待创建节点与待删除 Pod。
 **执行流程：**
 1. `getNodesToDaemonPods`（:796；内部 getDaemonPods:764，按 `util.GetTargetNodeName` 分组）（+2）
-2. 预备 daemonPodTolerations（:1016）与 requiredNodeAffinity（:1017，`nodeaffinity.NewRequiredNodeAffinity` 解析 nodeSelector+affinity）（+13 ～ +14）
-3. 逐节点调 podsShouldBeOnNode（:849）（+16）
-4. `getUnscheduledPodsWithoutNode`（:1457）清理指向已消失节点的未调度 Pod（+25）
+2. 预备 daemonPodTolerations（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).manage+13`（定义行 :1003））与 requiredNodeAffinity（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).manage+14`（定义行 :1003），`nodeaffinity.NewRequiredNodeAffinity` 解析 nodeSelector+affinity）（+13 ～ +14）
+3. 逐节点调 podsShouldBeOnNode（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).manage+16`（定义行 :1003））（+16）
+4. `getUnscheduledPodsWithoutNode`（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).manage+25`（定义行 :1003））清理指向已消失节点的未调度 Pod（+25）
 5. 结果交 syncNodes（+28）
 
 ### 函数：podsShouldBeOnNode
 
 **源码：** `dsc.podsShouldBeOnNode+0`
 **职责：** 单节点上的全部判定，返回节点名（需创建）与 Pod 名（需删除）。
-**前置：** `nodeShouldRunDaemonPod`（:1413）先算两个布尔：shouldRun（是否该有 Pod）、shouldContinueRunning（现存 Pod 是否该继续）。
+**前置：** `nodeShouldRunDaemonPod`（`pkg/controller/daemon/daemon_controller.go#nodeShouldRunDaemonPod+0`（定义行 :1413））先算两个布尔：shouldRun（是否该有 Pod）、shouldContinueRunning（现存 Pod 是否该继续）。
 **分支：**
 
 ```text
@@ -175,8 +175,8 @@ podsShouldBeOnNode (+0)
 1. SetExpectations（+18）
 2. `util.CreatePodTemplate`（:1071，加 hash/generation label）（+31）
 3. **节点亲和性注入**（+52）：每个待创建 Pod 调 `ReplaceDaemonSetPodNodeNameNodeAffinity`（util:176），写入 `kubernetes.io/hostname` 的 RequiredDuringScheduling 节点选择条件
-4. `podControl.CreatePods`（:1095）
-5. `podControl.DeletePod`（:1131）
+4. `podControl.CreatePods`（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).syncNodes+55`（定义行 :1040））
+5. `podControl.DeletePod`（`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).syncNodes+91`（定义行 :1040））
 6. slow-start 分批（初始 `SlowStartInitialBatchSize`，成功后翻倍），错误聚合
 
 **slow-start 说明：** 批量创建按「慢启动」节奏——首轮小批，若该批失败则跳过剩余、递减 expectations 并退出，避免低配额下对 API server 的请求与事件风暴。
@@ -205,7 +205,7 @@ DaemonSet 滚动更新的核心是：**每个节点上「保留哪个 Pod、删�
 
 **surge 开关：**
 - `util.AllowsSurge`（`AllowsSurge+0`）：`SurgeCount(ds,1) > 0` 即允许 surge。
-- `util.SurgeCount`（:134）：非 `RollingUpdate` 策略或 `RollingUpdate.MaxSurge == nil` 时返回 0（即不 surge）；否则按 `intstrutil.GetScaledValueFromIntOrPercent(MaxSurge, numberToSchedule, true)` 解析（支持绝对数与百分比）。
+- `util.SurgeCount`（`pkg/controller/daemon/util/daemonset_util.go#SurgeCount+0`（定义行 :134））：非 `RollingUpdate` 策略或 `RollingUpdate.MaxSurge == nil` 时返回 0（即不 surge）；否则按 `intstrutil.GetScaledValueFromIntOrPercent(MaxSurge, numberToSchedule, true)` 解析（支持绝对数与百分比）。
 
 **非 surge 分支（`podsShouldBeOnNode` 内，surge 注释 :907 ～ :916）：**
 - 节点上 running Pod ≤ 1 → 无需清理（break）。
@@ -256,8 +256,8 @@ DaemonSet 滚动更新有两条分支：**maxSurge == 0**（先删后建，无 s
 **rollingUpdate（`dsc.rollingUpdate+0`）入口：**
 ```text
 rollingUpdate (+0)
-├── getNodesToDaemonPods（:49）→ 按 node 分组当前 Pod
-├── updatedDesiredNodeCounts（:52）→ 算 maxSurge/maxUnavailable/desiredNumberScheduled
+├── getNodesToDaemonPods（`pkg/controller/daemon/update.go#(*DaemonSetsController).rollingUpdate+2`（定义行 :46））→ 按 node 分组当前 Pod
+├── updatedDesiredNodeCounts（`pkg/controller/daemon/update.go#(*DaemonSetsController).rollingUpdate+6`（定义行 :46））→ 算 maxSurge/maxUnavailable/desiredNumberScheduled
 └── maxSurge == 0 ?
      ├── 是 → 删分支（删旧 Pod，让核心循环建新）
      └── 否 → surge 分支（建新 Pod，最多 maxSurge 个）
@@ -301,7 +301,7 @@ surge 分支：允许节点上短暂出现 2 个 Pod（一个旧、一个新）
 1. **maxSurge == 0 优先删不可用旧 Pod**：`!IsPodAvailable(oldPod)` 的旧 Pod 加入 `allowedReplacementPods`，不计入 `numUnavailable`——因为它们已经不可用，删掉不会增加不可用数（rollingUpdate :100 ～ :110）。
 2. **candidatePodsToDelete 受 remainingUnavailable 限制**：`remainingUnavailable = maxUnavailable - numUnavailable`，最多删这么多健康旧 Pod（:120 ～ :125）——避免一次性删太多健康 Pod。
 3. **surge 由 manage 循环建新 Pod**：surge 分支不直接建 Pod，而是让 manage 循环建（`podsShouldBeOnNode` 判定），rollingUpdate 只负责删旧 Pod——职责分离。
-4. **deleted pods 不计 unavailable**：注释（:71）明确「Deleted pods do not count as unavailable so that updates make progress when nodes are down」——节点 down 时更新仍能推进。
+4. **deleted pods 不计 unavailable**：注释（`pkg/controller/daemon/update.go#(*DaemonSetsController).rollingUpdate+20`（定义行 :46））明确「Deleted pods do not count as unavailable so that updates make progress when nodes are down」——节点 down 时更新仍能推进。
 
 ### 函数：constructHistory / cleanupHistory（update.go）
 
@@ -357,7 +357,7 @@ syncDaemonSet
 
 ## 11. 验证与未确认项
 
-**验证方式：** 所有锚点以 codegraph 对当前基准（adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`，daemon 包工作区干净）逐项核对，符号定义与偏移均与证据索引一致。
+**验证方式：** 所有锚点以 codegraph 对当前基准（`b58559745824becd5d88c9aeda9a45c8e4b9d674`，daemon 包工作区干净）逐项核对，符号定义与偏移均与证据索引一致。
 
 **关键差异（vs 旧文）：**
 

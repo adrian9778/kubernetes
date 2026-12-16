@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kubelet **设备管理器（devicemanager）** 与**设备插件 gRPC 协议**讲透：三条 gRPC 通道（Register/ListAndWatch/Allocate）、设备分配进入 CRI config 的链路、与 CNI 的职责边界。
 >
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核。
 > **路径更名**：设备管理器包已从 `pkg/kubelet/devicemanager` 迁到 **`pkg/kubelet/cm/devicemanager`**（`pkg/kubelet/cm/deviceplugin` 已不存在，插件协议在 `pkg/kubelet/cm/devicemanager/plugin/v1beta1/`）。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `m.Allocate+0`。
@@ -74,8 +74,8 @@
 
 ### 3.1 通道 1：Register（插件 → kubelet）
 
-**插件侧**起 gRPC server：`NewServer+0` → `s.Start+0`，注册 `api.RegisterRegistrationServer`。
-**kubelet 侧**实现 Register handler：`s.Register+0`——校验 socket 路径、version，建立 endpoint 并启动 ListAndWatch。
+**插件侧**起 gRPC server：`pkg/kubelet/cm/devicemanager/plugin/v1beta1/stub.go#NewDevicePluginStub+0`（定义行 :95）→ `pkg/kubelet/cm/devicemanager/plugin/v1beta1/stub.go#(*Stub).Start+0`（定义行 :137），一次注册两套服务（`pluginapi.RegisterDevicePluginServer` + `watcherapi.RegisterRegistrationServer`）。
+**kubelet 侧**实现 Register handler：`pkg/kubelet/cm/devicemanager/plugin/v1beta1/server.go#(*server).Register+0`（定义行 :159，服务端由 `pkg/kubelet/cm/devicemanager/plugin/v1beta1/server.go#NewServer+0`（定义行 :67）构造、`pkg/kubelet/cm/devicemanager/plugin/v1beta1/server.go#(*server).Start+0`（定义行 :86）启动）——校验 socket 路径、version，建立 endpoint 并启动 ListAndWatch。
 
 **语义：** 插件**主动找 kubelet**（插件是 client）。注册后方向反转。
 
@@ -214,7 +214,7 @@ generateDeviceTopologyHints(resource, available, reusable, request)
 
 ### 9.1 代码回核
 
-本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核（源码根 `pkg/kubelet/cm/devicemanager/`）：
+本专题所有「符号+偏移」均在当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 复核（源码根 `pkg/kubelet/cm/devicemanager/`）：
 - `manager.go`：`NewManagerImpl+0`、`newManagerImpl+0`、`m.PluginListAndWatchReceiver+0`、`m.genericDeviceUpdateCallback+0`、`m.Start+0`、`m.Allocate+0`、`m.GetCapacity+0`、`m.UpdateAllocatedDevices+0`、`m.GetDeviceRunContainerOptions+0`、`m.AllocatePod+0`
 - `endpoint.go`：`newEndpointImpl+0`、`e.allocate+0`、`e.preStartContainer+0`
 - `topology_hints.go`：`m.GetTopologyHints+0`、`m.GetPodTopologyHints+0`、`m.generateDeviceTopologyHints+0`、`m.deviceHasTopologyAlignment+0`、`m.deviceNUMANodes+0`
@@ -289,7 +289,7 @@ makeCDIDevices(opts) → []*runtimeapi.CDIDevice
 
 
 
-- 改 Register 校验 → `s.Register`（`s.Register+0`），同步本文 §3.1。
+- 改 Register 校验 → `pkg/kubelet/cm/devicemanager/plugin/v1beta1/server.go#(*server).Register+0`（定义行 :159），同步本文 §3.1。
 - 改分配 → `m.Allocate`/`e.allocate`，同步 §4.1。
 - 改 CRI 集成 → `makeDevices`/`makeCDIDevices`，同步 §4.3。
 

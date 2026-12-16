@@ -2,7 +2,7 @@
 
 # DRA 动态资源分配（Dynamic Resource Allocation）专题
 
-> **代码基准**：`k8s.io/kubernetes`，adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d7`（2026-11-26，工作区除文档产物外干净），Go 1.27.4。
+> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区除文档产物外干净），Go 1.27.5。
 > **范围**：DRA 从「驱动发布设备库存」到「工作负载用上设备」的完整数据流——ResourceSlice/ResourceClaim/DeviceClass/ResourceClaimTemplate 四类 API 对象、调度器 dynamicresources 插件的各扩展点、resourceclaim controller 的 claim 生命周期、kubelet DRA manager 的设备准备与取消准备、devicetainteviction 的设备级驱逐。覆盖调度器 + controller + kubelet 三侧的当前实现。
 > **不覆盖**：具体设备驱动的实现（厂商侧，不在本仓库）；组调度与 PodGroup（见 [v1.37 PodGroup 与组合调度](v1.37-PodGroup与组合调度.md)）；传统 device plugin 的注册/Allocate 路径（见 [设备插件注册与 Allocate](设备插件注册与Allocate.md)，DRA 是与之并行的另一套机制）。
 > **主文件**：`pkg/scheduler/framework/plugins/dynamicresources/`（调度插件 + DRA manager）、`pkg/controller/resourceclaim/`（claim 生命周期 controller）、`pkg/kubelet/cm/dra/`（节点侧准备/取消准备）、`pkg/controller/devicetainteviction/`（设备 taint 驱逐）、`staging/src/k8s.io/api/resource/v1beta1/`（API 类型）。

@@ -2,7 +2,7 @@
 
 # etcd3 写入路径专题
 
-> **代码基准**：`k8s.io/kubernetes`，adrian@`95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。
+> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。
 > **范围**：apiserver 的 storage 层如何把一个对象写进 etcd——从 `storage.Interface.Create` / `GuaranteedUpdate` 进入，经 key 准备、编码、加密变换、lease、乐观事务（OptimisticPut），到冲突重试与短路写。覆盖 Create 与 Update 两条写路径，以及读-改-写的重试循环。
 > **不覆盖**：etcd 集群自身的 raft/compaction/lease 续期机制；watch 推送链路；KMS 加密 provider 的具体实现（只讲 `transformer.TransformToStorage` 这一层）。
 > **主文件**：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go`（`Create`/`Get`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`）、`staging/src/k8s.io/apiserver/pkg/storage/txn.go`（通用重试循环 `GuaranteedUpdate`）、`staging/src/k8s.io/apiserver/pkg/storage/interfaces.go`（`PrepareKey`）、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go`（`OptimisticPut`，本分支魔改）。
@@ -114,7 +114,7 @@ sequenceDiagram
 | Create 时对象带 RV | `ObjectResourceVersion(obj) != 0` | `ErrResourceVersionSetOnCreate` |
 | Update 冲突 | `OptimisticPut` expectedRev 不匹配 | `NewResourceVersionConflictsError` → `GuaranteedUpdate` 重读重试 |
 | 短路写 | `!Stale && data == origState.Data` | 不发 txn，直接返回 `success=true` |
-| 加密变换失败 | `TransformToStorage` 出错 | `NewInternalError`（500） |
+| 加密变换失败 | `TransformToStorage` 出错 | `staging/src/k8s.io/apiserver/pkg/storage/errors.go#NewInternalError+0`（定义行 :240）→ HTTP 500 |
 | key 非法 | 含 `..`/`./`/空/缺前缀 | `PrepareKey` 返回 `invalid key` / `empty key` |
 | TTL 对象 | `ttl != 0` | 绑 lease，到期 etcd 自动删 |
 | capacity/lease 异常 | leaseManager 出错 | 直接返回错误，不写 |
@@ -144,8 +144,8 @@ key = /registry/pods/default/nginx
 
 | 角色 | 文件 | 符号（`+0` = 定义行） |
 |---|---|---|
-| storage 实现 | `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` | `Get` `+0`、`Create` `+0`、`Delete` `+0`、`s.DeleteOnce` `+0`（`func (s *store) DeleteOnce`，实现 `storage.Interface`）、`deleteOnce` `+0`、`GuaranteedUpdate` `+0`、`s.UpdateOnce` `+0`（`func (s *store) UpdateOnce`，实现 `storage.Interface`）、`updateOnce` `+0`、`getCurrentState` `+0`、`stateFromEtcdResponse` `+0`、`prepareKey` `+0`、`txnError` `+0` |
-| 事务代理 | `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` | `storeTxnDelegator` `+0`、`newStoreTxnDelegator` `+0`、`d.GetCurrentState` `+0`、`d.UpdateOnce` `+0`、`d.DeleteOnce` `+0`（三者 receiver 均为 `func (d *storeTxnDelegator)`，实现 `storage.TxnDelegator`） |
+| storage 实现 | `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` | `Get` `+0`、`Create` `+0`、`Delete` `+0`、`store.DeleteOnce` `+0`（`func (s *store) DeleteOnce`，实现 `storage.Interface`）、`deleteOnce` `+0`、`GuaranteedUpdate` `+0`、`store.UpdateOnce` `+0`（`func (s *store) UpdateOnce`，实现 `storage.Interface`）、`updateOnce` `+0`、`getCurrentState` `+0`、`stateFromEtcdResponse` `+0`、`prepareKey` `+0`、`txnError` `+0` |
+| 事务代理 | `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` | `storeTxnDelegator` `+0`、`newStoreTxnDelegator` `+0`、`storeTxnDelegator.GetCurrentState` `+0`、`storeTxnDelegator.UpdateOnce` `+0`、`storeTxnDelegator.DeleteOnce` `+0`（三者 receiver 均为 `func (d *storeTxnDelegator)`，实现 `storage.TxnDelegator`） |
 | 通用重试循环 | `staging/src/k8s.io/apiserver/pkg/storage/txn.go` | `TxnDelegator` `+0`、`ObjState` `+0`、`GuaranteedUpdate` `+0`、`refreshOnError` `+0`、`updateState` `+0`、`ConditionalDelete` `+0` |
 | key 校验 | `staging/src/k8s.io/apiserver/pkg/storage/interfaces.go` | `PrepareKey` `+0` |
 | etcd 客户端（魔改） | `vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go` | `Client.OptimisticPut` `+0`、`Client.OptimisticDelete` `+0`；其请求/响应类型 `PutOptions`/`PutResponse` 声明在 `interface.go`（etcd client vendored，非本仓库符号，不给偏移锚点） |
@@ -169,13 +169,13 @@ key = /registry/pods/default/nginx
 ### 2.3 真实调用链与关键源码锚点（Create 路径）
 
 ```text
-registry `Store.Create` · `staging/.../registry/generic/registry/store.go` · `Store.Create` `+0`
+registry `Store.Create` · `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go` · `Store.Create` `+0`
   └── etcd3 `Create` · `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` · `Create` `+0`
-       ├── `prepareKey` `+0` → `storage.PrepareKey`（`staging/.../storage/interfaces.go` · `PrepareKey` `+0`）→ 拼 `pathPrefix`
+       ├── `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go#(*store).prepareKey+0`（定义行 :1232） → `storage.PrepareKey`（`staging/src/k8s.io/apiserver/pkg/storage/interfaces.go#PrepareKey+0`（定义行 :438））→ 拼 `pathPrefix`
        ├── `versioner.ObjectResourceVersion(obj) != 0` → `ErrResourceVersionSetOnCreate`
        ├── `versioner.PrepareObjectForStorage(obj)`
        ├── `runtime.Encode(s.codec, obj)` → data
-       ├── ttl!=0 → `leaseManager.GetLease`（`staging/.../etcd3/lease_manager.go` · `GetLease` `+0`）
+       ├── ttl!=0 → `leaseManager.GetLease`（`staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go` · `GetLease` `+0`）
        ├── `transformer.TransformToStorage(data, authenticatedDataString(preparedKey))` → newData
        ├── `Client.OptimisticPut(key, newData, 0, {LeaseID})`
        │    └── etcd txn: If ModRevision=expectedRev Then Put（`vendor/.../kubernetes/client.go` · `OptimisticPut` `+1~+8`）
@@ -186,11 +186,11 @@ registry `Store.Create` · `staging/.../registry/generic/registry/store.go` · `
 ### 2.4 真实调用链与关键源码锚点（Update 路径）
 
 ```text
-registry `Store.GuaranteedUpdate` · `staging/.../registry/generic/registry/store.go`
+registry `Store.GuaranteedUpdate` · `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go`
   └── etcd3 `GuaranteedUpdate` · `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` · `GuaranteedUpdate` `+0`
        ├── `prepareKey` `+0`
        ├── origState = `cachedExistingObject` 走 `storage.GetStateFromObject`，否则 `storeTxnDelegator.GetCurrentState` `+0` → `getCurrentState` `+0`
-       └── `storage.GuaranteedUpdate` · `staging/.../storage/txn.go` · `GuaranteedUpdate` `+0`（通用重试循环）
+       └── `storage.GuaranteedUpdate` · `staging/src/k8s.io/apiserver/pkg/storage/txn.go` · `GuaranteedUpdate` `+0`（通用重试循环）
             └── `for` 循环：
                  ├── `preconditions.Check` 失败 → `refreshOnError` `+0` 重读
                  ├── `updateState(origState, tryUpdate)` → ret, ttl
@@ -232,15 +232,15 @@ registry `Store.GuaranteedUpdate` · `staging/.../registry/generic/registry/stor
 |---|---|---|
 | Create 时 RV 必须为 0 | `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` · `Create` `+13~+15` | 否则破坏「新建无 RV」契约，etcd 侧 CAS 语义失效 |
 | 落盘必加密 | `store.go` · `Create` `+36`；`store.go` · `updateOnce` `+43` | 落盘明文会泄露数据；读时 `TransformFromStorage` 对称解密 |
-| 冲突走重读重试、不加锁 | `staging/.../storage/txn.go` · `GuaranteedUpdate` `+1`（`for` 循环） | etcd 乐观并发模型；加锁会破坏 etcd 线性化语义 |
+| 冲突走重读重试、不加锁 | `staging/src/k8s.io/apiserver/pkg/storage/txn.go` · `GuaranteedUpdate` `+1`（`for` 循环） | etcd 乐观并发模型；加锁会破坏 etcd 线性化语义 |
 | 短路前必须确认非 stale | `store.go` · `updateOnce` `+15~+32` | 缓存可能滞后于 etcd，直接短路会丢写 |
-| key 防逃逸 | `staging/.../storage/interfaces.go` · `PrepareKey` `+0` | 防 `..`/`./` 逃逸出 resourcePrefix，越权访问其它 key |
+| key 防逃逸 | `staging/src/k8s.io/apiserver/pkg/storage/interfaces.go` · `PrepareKey` `+0` | 防 `..`/`./` 逃逸出 resourcePrefix，越权访问其它 key |
 | Create 不覆盖 | `vendor/.../kubernetes/client.go` · `OptimisticPut`（expectedRev=0） | 保证 Create 幂等语义：已存在即失败 |
 | uid 前置条件（上层） | registry 层 `AdmissionToValidateObjectFunc` | 见篇 06；storage 层只负责 RV 前置条件 |
 
 ### 2.7 refreshOnError、transformer 链与 lease 复用（加深）
 
-#### refreshOnError（`staging/.../storage/txn.go` · `refreshOnError` `+0`）——冲突后重读的精确语义
+#### refreshOnError（`staging/src/k8s.io/apiserver/pkg/storage/txn.go` · `refreshOnError` `+0`）——冲突后重读的精确语义
 
 `GuaranteedUpdate` 的 `for` 循环在冲突/前置条件失败时调 `refreshOnError` 重读。其精确语义：
 ```text
@@ -257,12 +257,12 @@ refreshOnError(st, err, ignoreNotFound, getCurrentState)
 #### transformer 链（value/transformer.go）
 
 `transformer.TransformToStorage`（storage 层只看到这一个接口）的实际实现是一个 **provider 链**：
-- `Transformer` 接口（`staging/.../storage/value/transformer.go` · `Transformer` `+0`）= `Read` + `Write`（即 `TransformFromStorage` / `TransformToStorage`）。
+- `Transformer` 接口（`staging/src/k8s.io/apiserver/pkg/storage/value/transformer.go` · `Transformer` `+0`）= `Read` + `Write`（即 `TransformFromStorage` / `TransformToStorage`）。
 - `prefixTransformers`（`transformer.go` · `prefixTransformers.TransformToStorage` `+0`）：按前缀匹配多个 transformer，**每个 transformer 用自己的 prefix 作为 `authenticatedDataString`**——这是加密的关联数据（AAD），保证 key 绑定密文。
 - 具体实现：
-  - `identityTransformer`（`staging/.../storage/value/encrypt/identity/identity.go` · `identityTransformer.TransformToStorage` `+0`）：恒等变换（不加密，用于未启用加密的资源）。
-  - `envelopeTransformer`（`staging/.../storage/value/encrypt/envelope/kmsv2/envelope.go` · `envelopeTransformer.TransformToStorage` `+0`）：KMS v2 envelope 加密——生成 DEK/seed 加密数据，DEK 用 KEK（KMS plugin）加密后连同 keyID/annotations 一起 proto 编码进落盘字节。同一目录另有非 KMS 版 `staging/.../encrypt/envelope/envelope.go` · `envelopeTransformer.TransformToStorage` `+0`。
-  - 压缩 transformer（`staging/.../storage/value/compression/compression.go` · `transformer.TransformToStorage` `+0`，由 `WithCompression` `+0` 包装）：先压缩再交下层加密。
+  - `identityTransformer`（`staging/src/k8s.io/apiserver/pkg/storage/value/encrypt/identity/identity.go` · `identityTransformer.TransformToStorage` `+0`）：恒等变换（不加密，用于未启用加密的资源）。
+  - `envelopeTransformer`（`staging/src/k8s.io/apiserver/pkg/storage/value/encrypt/envelope/kmsv2/envelope.go` · `envelopeTransformer.TransformToStorage` `+0`）：KMS v2 envelope 加密——生成 DEK/seed 加密数据，DEK 用 KEK（KMS plugin）加密后连同 keyID/annotations 一起 proto 编码进落盘字节。同一目录另有非 KMS 版 `staging/src/k8s.io/apiserver/pkg/storage/value/encrypt/envelope/envelope.go` · `envelopeTransformer.TransformToStorage` `+0`。
+  - 压缩 transformer（`staging/src/k8s.io/apiserver/pkg/storage/value/compression/compression.go` · `transformer.TransformToStorage` `+0`，由 `WithCompression` `+0` 包装）：先压缩再交下层加密。
 
 **AES-GCM provider（`value/encrypt/aes/aes.go`，补旧版「未深挖」缺口）：**
 
@@ -282,7 +282,7 @@ TransformFromStorage(data, dataCtx)              gcm.TransformFromStorage+0
 
 **provider 链的意义：** 资源可按 `ResourceTransformers.TransformerForResource(GroupResource)` 选择不同 transformer——不同资源可用不同加密策略。
 
-#### lease 复用（`staging/.../etcd3/lease_manager.go` · `leaseManager.GetLease` `+0`）
+#### lease 复用（`staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go` · `leaseManager.GetLease` `+0`）
 
 etcd lease 是**有限资源**（每个 lease 有 maxObjectCount），故 `leaseManager` 复用 lease：
 ```text
@@ -298,7 +298,7 @@ GetLease(ttl)
 ```
 **语义：** 复用条件是「lease 未过期 + 余量足够 + 对象数未超限」。不满足则申请新 lease（带额外 `reuseDurationSeconds` 余量）。这避免为每个对象都申请新 lease（etcd lease 有上限）。
 
-#### GetList 分块与流式（`staging/.../etcd3/store.go` · `GetList` `+0`）
+#### GetList 分块与流式（`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` · `GetList` `+0`）
 
 `GetList` 不再是「一次 Range + continue」，而是**分块迭代**：
 - `prepareKey(key, opts.Recursive)` → keyPrefix；`limit = opts.Predicate.Limit`、`paging = limit > 0`。
@@ -310,7 +310,7 @@ GetLease(ttl)
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码回核**：本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 上用 grep 复核：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` 的 `Get`/`Create`/`Delete`/`DeleteOnce`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`/`GetList`/`prepareKey`/`txnError`/`getCurrentState`/`stateFromEtcdResponse`、`storage/txn.go` 的 `GuaranteedUpdate`/`refreshOnError`/`updateState`、`storage/interfaces.go` 的 `PrepareKey`、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go` 的 `OptimisticPut`、`lease_manager.go` 的 `GetLease`、`value/encrypt/identity/identity.go` 的 `identityTransformer.TransformToStorage`、`value/encrypt/envelope/kmsv2/envelope.go` 的 `envelopeTransformer.TransformToStorage`、`value/compression/compression.go` 的 `transformer.TransformToStorage`。文档内不写绝对行号，行号由读者按符号实时获取。
+- **代码回核**：本专题所有「符号+偏移」均在当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上用 grep 复核：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` 的 `Get`/`Create`/`Delete`/`DeleteOnce`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`/`GetList`/`prepareKey`/`txnError`/`getCurrentState`/`stateFromEtcdResponse`、`storage/txn.go` 的 `GuaranteedUpdate`/`refreshOnError`/`updateState`、`storage/interfaces.go` 的 `PrepareKey`、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go` 的 `OptimisticPut`、`lease_manager.go` 的 `GetLease`、`value/encrypt/identity/identity.go` 的 `identityTransformer.TransformToStorage`、`value/encrypt/envelope/kmsv2/envelope.go` 的 `envelopeTransformer.TransformToStorage`、`value/compression/compression.go` 的 `transformer.TransformToStorage`。文档内不写绝对行号，行号由读者按符号实时获取。
 - **生产实测**：**未实测** `[待运行验证]`。etcd txn 的实际 `ModRevision` 比较、加密 provider 行为、lease 到期清理均为代码推断，未在真实 etcd 集群抓包/查 key 验证。
 
 ### 3.2 已知缺口和待验证事项
@@ -363,9 +363,9 @@ GetLease(ctx, ttl)
 **改动这块前必查：**
 - 改 `OptimisticPut` 签名或语义 → 同步 etcd3 `Create`/`updateOnce`/`deleteOnce` 三处调用，以及魔改 client `vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go`（`OptimisticPut`/`OptimisticDelete`）与 `interface.go`（`PutOptions`/`PutResponse`）。
 - 改加密变换 → 同步写路径 `TransformToStorage` 与读路径 `TransformFromStorage`（对称）。
-- 改 key 前缀/校验 → `staging/.../etcd3/store.go` · `prepareKey` 与 `staging/.../storage/interfaces.go` · `PrepareKey` 两处都要改。
-- 改重试循环 → `staging/.../storage/txn.go` · `GuaranteedUpdate` 的 `for` 循环与 `refreshOnError`（注意 `TxnDelegator` 现在是中间接口，etcd3 `storeTxnDelegator` 与 cacher `txnDelegator` 都实现它）。
-- 改短路写 → `staging/.../etcd3/store.go` · `updateOnce` 的 `!Stale && bytes.Equal(data, origState.Data)` 分支与其 `FromStorage` 判定。
+- 改 key 前缀/校验 → `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` · `prepareKey` 与 `staging/src/k8s.io/apiserver/pkg/storage/interfaces.go` · `PrepareKey` 两处都要改。
+- 改重试循环 → `staging/src/k8s.io/apiserver/pkg/storage/txn.go` · `GuaranteedUpdate` 的 `for` 循环与 `refreshOnError`（注意 `TxnDelegator` 现在是中间接口，etcd3 `storeTxnDelegator` 与 cacher `txnDelegator` 都实现它）。
+- 改短路写 → `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` · `updateOnce` 的 `!Stale && bytes.Equal(data, origState.Data)` 分支与其 `FromStorage` 判定。
 
 **源码索引（符号 → 文件；行号由读者用 sr_tools offset 实时获取，本文不写绝对行号）：**
 

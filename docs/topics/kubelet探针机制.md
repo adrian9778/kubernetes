@@ -2,7 +2,7 @@
 
 # kubelet 探针机制专题
 
-> **代码基准**：`k8s.io/kubernetes`，adrian@`6bf0bfd51d7`（2026-11-26，工作区干净），Go 1.27.4。
+> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。
 > **范围**：kubelet 如何对容器执行 liveness/readiness/startup 三类探针——探针管理器为每个容器实例创建 worker，worker 周期执行一次探测，经 prober 发 HTTP/TCP/exec/gRPC 探测，结果写入 results manager，最终驱动容器重启或 readiness。**含两条并存的探针管理路径**：按 containerID 绑定的 `containerBoundManager`（新，受 `ContainerScopedProbes` gate 控制）与既有的 pod 级 `manager`。
 > **不覆盖**：外部监控系统（Prometheus）如何消费探针指标；HTTP/TCP/exec/gRPC 各探测器内部的网络/执行细节（只讲 prober 的分派层）。
 > **主文件**：`pkg/kubelet/prober/prober.go`（探测执行）、`pkg/kubelet/prober/worker.go` + `pkg/kubelet/prober/container_bound_worker.go`（周期探测，两条路径各一份）、`pkg/kubelet/prober/prober_manager.go`（pod 级 manager 与 `Manager` 接口）、`pkg/kubelet/prober/container_bound_manager.go`（按 containerID 绑定的 manager）、`pkg/kubelet/prober/results/results_manager.go`（结果缓存）、`pkg/kubelet/prober/probe_result.go`（阈值判定状态）。
@@ -416,7 +416,7 @@ flowchart TD
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码基准**：adrian@`6bf0bfd51d7`（2026-11-26），工作区干净。
+- **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15），工作区干净。
 - **代码回核**：本篇所有「符号+偏移」锚点均用 `codegraph_explore` 按符号名取回带行号源码确认定义行，关键分支（`worker.doProbe` 状态继承段、`adoptLocked` seed 段、`recordResult` 阈值段、`results.Manager.Seed`、`newProbeManager` 路径选择）另用 Read 复核函数体。原 43 处 `.go:行号` 已全部迁移为符号+偏移。
 - **生产实测**：**未实测** `[待运行验证]`。探针实际触发周期、`Updates()` 到达时机、容器重启、以及 kubelet 重启后的状态继承表现均为代码推断，未在真实集群观测。feature gate 默认值未逐一核对集群实际配置。
 
@@ -434,7 +434,7 @@ flowchart TD
 
 #### 未决项（`[源码未确认]`）
 
-1. `ContainerScopedProbes` 与 `ChangeContainerStatusOnKubeletRestart` 在 `6bf0bfd51d7` 的**默认开启状态与阶段**未逐字核对（`pkg/features/kube_features.go` 中仅确认 gate 名与注册项存在），文档因此不写死「默认开/关」，只描述「开启时走 container-bound 路径」。
+1. `ContainerScopedProbes` 与 `ChangeContainerStatusOnKubeletRestart` 在 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 的**默认开启状态与阶段**未逐字核对（`pkg/features/kube_features.go` 中仅确认 gate 名与注册项存在），文档因此不写死「默认开/关」，只描述「开启时走 container-bound 路径」。
 2. container-bound 路径在 **worker 退出后、容器真正拆除前**的结果保留窗口，以及 `CleanupPods` 的指标 series 删除（`deleteMetricSeries`）具体触发时机未逐行核实。
 
 ### 3.3 container-bound 路径的 worker 生命周期（补缺口）

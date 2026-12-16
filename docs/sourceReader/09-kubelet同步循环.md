@@ -3,7 +3,7 @@
 # kubelet 同步循环
 > **层级**：第四层——函数级源码解析。
 > **范围**：Kubelet 启动序列、PodConfig 多源合并、syncLoop 主循环与事件分派、podWorkers 串行化、PLEG、statusManager 上报。
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。
 > **锚点记法**：`符号+偏移`，函数声明行（含 `func` 的行）= +0，逐行递增；跨文件引用写作 `文件#符号+偏移`。
 
 ## 0. 生产视角（kubelet 对外行为与可见结果）
@@ -44,7 +44,7 @@ kubelet 是运行在**每个节点**上的节点级 agent。从外部看，它�
 ## 3. 函数级
 
 ### 函数：NewMainKubelet
-**源码：** `pkg/kubelet/kubelet.go#NewMainKubelet+0`（定义行 :481）
+**源码：** `pkg/kubelet/kubelet.go#NewMainKubelet+0`（定义行 :482）
 **职责：** 构造 Kubelet 及其全部子组件。
 **关键动作：**
 1. 构造 `config.NewPodConfig(...)`（`NewPodConfig+0`，pkg/kubelet/config/config.go），随后向 `cfg.Channel(ctx, source)` 注册三源：
@@ -55,7 +55,7 @@ kubelet 是运行在**每个节点**上的节点级 agent。从外部看，它�
 **后置条件：** 返回可 Run 的 Kubelet；此时各源尚未开始推送。
 
 ### 函数：(*PodConfig).Channel / Updates
-**源码：** `pkg/kubelet/config/config.go#(*PodConfig).Channel+0`（:75）/ `#(*PodConfig).Updates+0`（:102）
+**源码：** `pkg/kubelet/config/config.go#(*PodConfig).Channel+0`（定义行 :75）/ `#(*PodConfig).Updates+0`（定义行 :102）
 **职责：** Channel 按 source 名建输入通道并注册到 podStorage；Updates 返回合并后的 PodUpdate 输出通道。
 **合并语义：** podStorage.Merge 把各源 Pod 按 UID 归并，产出 ADD/UPDATE/REMOVE/RECONCILE 的 PodUpdate（含 Source 标记）。
 
@@ -66,12 +66,12 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **三源接入（`NewPodConfig+0` + `c.Channel+0`，pkg/kubelet/config/config.go）：**
 - `NewPodConfig` 建 `podStorage`（持 `pods map[source]map[UID]*Pod`、`updates` 输出通道、`sourcesSeen`）。
 - `Channel(ctx, source)`（+0，:75）：按 source 名（`apiserver`/`file`/`http`）建输入通道，`c.sources.Insert(source)` 登记，返回 `chan<- sourceUpdate`。每个源一个独立 goroutine 往自己的 channel 推。
-- `Updates()`（:102）：返回合并后的 `<-chan PodUpdate`——syncLoop 唯一消费的通道。
+- `Updates()`（`pkg/kubelet/config/config.go#(*PodConfig).Updates+0`（定义行 :102））：返回合并后的 `<-chan PodUpdate`——syncLoop 唯一消费的通道。
 
 **归并（`Merge` 偏移：+0，:146 / `merge` 紧随）：**
 1. `Merge` 加 `updateLock`，判 `seenBefore := sourcesSeen.Has(source)`，调 `merge` 算出 adds/updates/deletes/removes/reconciles 五类。
 2. **按序投递**到 `s.updates`：removes → adds → updates → deletes → reconciles（顺序有意义：先删后建，避免同名冲突）。
-3. **源就绪信号**：`firstSet`（首次见到该源）且五类皆空 → 发一个**空 ADD**（:160 ～ :165，注释：`signals kubelet that the source is ready`）。这是 `SeenAllSources`（:87）判「所有源都已就绪」的依据——kubelet 在三源都就绪前不启动正常调谐。
+3. **源就绪信号**：`firstSet`（首次见到该源）且五类皆空 → 发一个**空 ADD**（`pkg/kubelet/config/config.go#(*PodConfig).Merge+0`（定义行 :146）内的 `firstSet` 分支，约第 160～165 行，注释：`signals kubelet that the source is ready`）。这是 `SeenAllSources`（`pkg/kubelet/config/config.go#(*PodConfig).SeenAllSources+0`（定义行 :91））判「所有源都已就绪」的依据——kubelet 在三源都就绪前不启动正常调谐。
 4. RECONCILE 仅在此处支持（注释：kubelet 暂不支持 Snapshot update）。
 
 **单源归并（`merge`，:178 起）：**
@@ -96,7 +96,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 4. **来源注解**：每个 Pod 打 `ConfigSourceAnnotationKey`，使 syncLoop 能区分静态 Pod（不归 apiserver 管）与动态 Pod。
 
 ### 函数：(*Kubelet).Run
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).Run+0`（定义行 :1988）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).Run+0`（定义行 :2032）
 **职责：** 启动全部内部组件，最后进入 syncLoop。
 **执行流程：**
 1. 准备日志查询 server（`Run+2` ～ `Run+35`）
@@ -110,7 +110,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **状态变化：** 从构造态进入运行态；syncLoop 是最后且永不返回（直至节点关闭）的主循环。
 
 ### 函数：(*Kubelet).syncLoop
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoop+0`（定义行 :2814）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoop+0`（定义行 :2913）
 **职责：** 主循环外壳：定时器、runtime 健康检查、退避。
 **执行流程：**
 1. 三个时间/事件源：syncTicker（1s，`syncLoop+6`）、housekeepingTicker（housekeepingPeriod，`syncLoop+8`）、`pleg.Watch()` 事件通道（`syncLoop+10`）
@@ -120,7 +120,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **设计意图：** runtime 不健康时跳过 Pod 同步并退避，避免对故障运行时高频重试。
 
 ### 函数：(*Kubelet).syncLoopIteration
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoopIteration+0`（定义行 :2889）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoopIteration+0`（定义行 :2988）
 **职责：** 多路 select，一次处理一个事件。
 **事件源与动作：**
 | 来源 | 动作 |
@@ -134,7 +134,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **关键约束（注释 `syncLoopIteration-16` ～ `syncLoopIteration-13`，即 `kl.syncLoop+59~+62`）：** select 分支随机序，事件处理无固定优先级。
 
 ### 函数：(*Kubelet).HandlePodAdditions
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).HandlePodAdditions+0`（定义行 :3047）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).HandlePodAdditions+0`（定义行 :3180）
 **职责：** 新 Pod 登记、本地准入、下发 PodWorker。
 **执行流程：**
 1. 按创建时间排序（`HandlePodAdditions+3`，sortPodsForAdmission）
@@ -145,7 +145,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 6. `podWorkers.UpdatePod(UpdatePodOptions{UpdateType: SyncPodCreate})`（`HandlePodAdditions+59`）；`BackfillPodResizeConditions`（`HandlePodAdditions+66`）
 
 ### 函数：(*podWorkers).UpdatePod
-**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).UpdatePod+0`（定义行 :784）
+**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).UpdatePod+0`（定义行 :787）
 **职责：** 接收一次 Pod 更新，维护 podSyncStatus 并唤醒/创建该 Pod 的 worker。
 **执行流程：**
 1. 解析 uid/ns/name；RunningPod 孤儿场景特殊处理（`UpdatePod+5` ～ `UpdatePod+24`）
@@ -156,7 +156,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **分发职责：** 本函数是 kubelet 唯一的「按 Pod 分派」点（仓库无 dispatchWork），每个 Pod 一条更新通道 + 一个 worker goroutine。
 
 ### 函数：(*podWorkers).podWorkerLoop
-**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).podWorkerLoop+0`（定义行 :1266）
+**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).podWorkerLoop+0`（定义行 :1269）
 **职责：** 单个 Pod 的串行执行循环。
 **执行流程：**
 ```text
@@ -199,7 +199,7 @@ PLEG 的核心是「两次快照对比 → 生成事件 → 更新缓存 → 投
 
 **单 Pod 对账（`reconcilePodRecord` 偏移：+0，定义行 :339）：**
 1. `getOld`/`getCurrent` 取新旧 Pod 记录，`getContainersFromPods`（定义 :468）合并两版全部容器（定义 :468）。
-2. 逐容器 **`computeEvents`**（定义 :494）：`getContainerState`（:618）分别取 old/new 容器状态 → **`generateEvents`**（:256）按状态迁移产出事件。
+2. 逐容器 **`computeEvents`**（`pkg/kubelet/pleg/generic.go#computeEvents+0`（定义行 :494））：`getContainerState`（`pkg/kubelet/pleg/generic.go#getContainerState+0`（定义行 :618））分别取 old/new 容器状态 → **`generateEvents`**（`pkg/kubelet/pleg/generic.go#generateEvents+0`（定义行 :256））按状态迁移产出事件。
 3. 无事件且无需重检（`podsToReinspect` 未标记）→ 直接返回（+12 ～ +15）。
 4. **`deferIfSuspended`**（+21，定义 :596）：该 Pod 正被 SyncPod 同步（`SuspendRelist` 挂起）则本轮跳过、**故意不更新 podRecord**，使变更在下轮 relist 重新被检测（配合 relistSuspender，见 podWorkerLoop）。
 5. **`updateCache`**（+34，定义 :531）：检查 Pod 取最新 PodStatus 写入 podCache；失败则把 Pod 存入 `podsToReinspect`（+41），**同样不更新 podRecord**，下轮重试。
@@ -225,11 +225,11 @@ PLEG 的核心是「两次快照对比 → 生成事件 → 更新缓存 → 投
 **设计要点（源码可证）：**
 1. **对账模型而非事件流**：PLEG 不依赖 CRI 推送，靠周期全量 Relist 比对快照生成事件，因此**丢事件天然自愈**——下轮快照仍能检测出未处理的变更。
 2. **podRecord 的「不更新即重试」**：更新缓存失败或 Pod 被挂起时，故意保留 old 记录，使变更在下轮 relist 再次被发现（reconcilePodRecord +34 ～ +43）。
-3. **单 Pod 低延迟 relist**：除周期全量 Relist 外，`workerLoopIteration`（:194 起）消费 `requestPodRelist` 通道做局部刷新，供 `RequestRelist`（:606）/`RequestPodRelist` 触发，EventedPLEG 也复用此通道降低事件延迟。
+3. **单 Pod 低延迟 relist**：除周期全量 Relist 外，`workerLoopIteration`（`pkg/kubelet/pleg/generic.go#(*GenericPLEG).workerLoopIteration+0`（定义行 :199））消费 `requestPodRelist` 通道做局部刷新，供 `RequestRelist`（`pkg/kubelet/pleg/generic.go#(*GenericPLEG).RequestRelist+0`（定义行 :606））触发；`RequestPodRelist` 是 **Kubelet 侧**的方法（`pkg/kubelet/kubelet.go#(*Kubelet).RequestPodRelist+0`（定义行 :3925）），PLEG 只提供通道，EventedPLEG 也复用此通道降低事件延迟。
 4. **缓存时序**：`cache.UpdateTime` 必须在所有 Pod 更新后调用（Relist +36 ～ +38 注释），保证 `Healthy()` 判据反映完整一轮对账。
 
 ### 函数：(*manager).Start / syncPod
-**源码：** `pkg/kubelet/status/status_manager.go#(*manager).Start+0`（定义行 :285）/ `#(*manager).syncPod+0`（定义行 :1352）
+**源码：** `pkg/kubelet/status/status_manager.go#(*manager).Start+0`（定义行 :291）/ `#(*manager).syncPod+0`（定义行 :1391）
 **职责：** Start 起后台循环批量消费待上报状态；syncPod 调 `statusutil.PatchPodStatus` 发 PATCH。
 **调用链：** `syncPod` 经 `statusutil` 别名（import `statusutil "k8s.io/kubernetes/pkg/util/pod"`，见 `pkg/kubelet/status/status_manager.go` import 块）调用 `pkg/util/pod/pod.go` · `PatchPodStatus` `+0`（调用点：`pkg/kubelet/status/status_manager.go` · `syncPod` `+32`）。
 **Start 与 syncPod 之间的新增：** 两者定义行间漂移差 96 行（Start +12 vs syncPod +108），为 `updateStatus`/`updateStatusInternal` 等批量上报路径扩展所致。
@@ -237,7 +237,7 @@ PLEG 的核心是「两次快照对比 → 生成事件 → 更新缓存 → 投
 
 ## 4. 并发模型总览
 ```text
-PodConfig 合并 goroutine（1）
+PodConfig 合并 goroutine：第 1 个
   ↓ updates channel
 syncLoop goroutine（1，主循环）
   ↓ UpdatePod（持锁写 status，发信号）

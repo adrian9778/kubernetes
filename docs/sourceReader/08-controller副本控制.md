@@ -3,7 +3,7 @@
 # controller 副本控制
 > **层级**：第四层——函数级源码解析。
 > **范围**：以 ReplicaSet 控制器为样本，完整解析 informer 事件入队、worker 调谐、期望计数（expectations）、慢启动批量创建、并发删除与状态更新；末尾给出 Deployment→ReplicaSet 层级定位。
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4），控制器源码与旧基准逐字节一致（`88939239381..6bf0bfd5` 区间内 `pkg/controller/replicaset`、`pkg/controller/replication`、`pkg/controller/controller_utils.go` 零改动）。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5），控制器源码与旧基准逐字节一致（`88939239381..b58559745824becd5d88c9aeda9a45c8e4b9d674` 区间内 `pkg/controller/replicaset`、`pkg/controller/replication`、`pkg/controller/controller_utils.go` 零改动）。
 > **锚点记法**：`文件 符号+偏移`，函数定义行（含 `func` 的那一行）= +0，逐行递增；裸行号不再使用。
 
 ---
@@ -52,32 +52,32 @@ RS/Pod informer 事件（add/update/delete）
 
 | 类型 | 文件 符号+偏移 | 职责 |
 |---|---|---|
-| `ReplicaSetController` | `pkg/controller/replicaset/replica_set.go ReplicaSetController+0`（:101） | 持有 RS/Pod lister、indexer、`queue workqueue.TypedRateLimitingInterface[string]`、`syncHandler`、`expectations`、`podControl`、`burstReplicas`；另含 workload/podGroup lister 与 `consistencyStore` |
-| `ControlleeExpectations`（expectations） | `pkg/controller/controller_utils.go ControlleeExpectations+0`（:271） | 记录「已下发但 informer 尚未观测到」的 create/delete 数量（`add`/`del` 原子计数），抑制过早调谐 |
-| `ControllerExpectations` | `pkg/controller/controller_utils.go ControllerExpectations+0`（:169） | TTLStore 缓存各 controller 的期望；`SatisfiedExpectations` 在满足或过期时返回 true |
-| `UIDTrackingControllerExpectations` | `pkg/controller/controller_utils.go UIDTrackingControllerExpectations+0`（:350） | 为删除侧额外记录 UID 集，优雅删除（DeletionTimestamp）不被重复计数 |
-| `RealPodControl` | `pkg/controller/controller_utils.go RealPodControl+0`（:492） | `CreatePods`/`DeletePod` 的实际 apiserver 调用实现；`OnWrite` 回调 :495（:495，用于 consistency 记录） |
+| `ReplicaSetController` | `pkg/controller/replicaset/replica_set.go#ReplicaSetController+0`（定义行 :101） | 持有 RS/Pod lister、indexer、`queue workqueue.TypedRateLimitingInterface[string]`、`syncHandler`、`expectations`、`podControl`、`burstReplicas`；另含 workload/podGroup lister 与 `consistencyStore` |
+| `ControlleeExpectations`（expectations） | `pkg/controller/controller_utils.go#ControlleeExpectations+0`（定义行 :271） | 记录「已下发但 informer 尚未观测到」的 create/delete 数量（`add`/`del` 原子计数），抑制过早调谐 |
+| `ControllerExpectations` | `pkg/controller/controller_utils.go#ControllerExpectations+0`（定义行 :169） | TTLStore 缓存各 controller 的期望；`SatisfiedExpectations` 在满足或过期时返回 true |
+| `UIDTrackingControllerExpectations` | `pkg/controller/controller_utils.go#UIDTrackingControllerExpectations+0`（定义行 :350） | 为删除侧额外记录 UID 集，优雅删除（DeletionTimestamp）不被重复计数 |
+| `RealPodControl` | `pkg/controller/controller_utils.go#RealPodControl+0`（定义行 :492） | `CreatePods`/`DeletePod` 的实际 apiserver 调用实现；`OnWrite` 字段定义在 `pkg/controller/controller_utils.go#RealPodControl+3`（=第 495 行），用于 consistency 记录 |
 
-> **归属修正**：`ControllerExpectations`/`ControlleeExpectations`/`UIDTrackingControllerExpectations` 与 `RealPodControl` 的类型定义均在 **`pkg/controller/controller_utils.go`**（包 `k8s.io/kubernetes/pkg/controller`），**不在 replicaset 目录，也不在 client-go**（staging/src/k8s.io/client-go 下 grep 无此三类型）。replicaset 目录只是**装配使用**：`replica_set.go NewReplicaSetController+37`（:205）在 `NewBaseController` 调用里构造 `controller.RealPodControl{KubeClient, Recorder, OnWrite}` 传入。
+> **归属修正**：`ControllerExpectations`/`ControlleeExpectations`/`UIDTrackingControllerExpectations` 与 `RealPodControl` 的类型定义均在 **`pkg/controller/controller_utils.go`**（包 `k8s.io/kubernetes/pkg/controller`），**不在 replicaset 目录，也不在 client-go**（staging/src/k8s.io/client-go 下 grep 无此三类型）。replicaset 目录只是**装配使用**：`pkg/controller/replicaset/replica_set.go#NewReplicaSetController+37`（=第 205 行）在 `NewBaseController` 调用里构造 `controller.RealPodControl{KubeClient, Recorder, OnWrite}` 传入。
 
 ### 2.3 函数级
 
 #### 函数：NewReplicaSetController
-**源码：** `pkg/controller/replicaset/replica_set.go NewReplicaSetController+0`（:168）
+**源码：** `pkg/controller/replicaset/replica_set.go#NewReplicaSetController+0`（定义行 :168）
 **职责：** 构造控制器并绑定 informer 事件：RS informer 的 Add/Update/Delete（`addRS`/`updateRS`/`deleteRS`）与 Pod informer 的 `addPod`/`updatePod`/`deletePod`；事件处理最终汇入 `enqueueRS`/`enqueueRSAfter`。
 **关键赋值：** `rsc.syncHandler = rsc.syncReplicaSet`（`replica_set.go NewBaseController+70`，:296，在 `NewBaseController` 内完成）。
 **参数：** `ctx`、`rsInformer`、`podInformer`、`workloadInformer`、`podGroupInformer`、`kubeClient`、`burstReplicas`。
 **注意：** 当 feature gate `WorkloadWithDeployment` 关闭时直接返回（`replica_set.go NewReplicaSetController+48`，:216）；开启时才 `addSchedulingInformers` 接入 workload/podGroup informer（`replica_set_scheduling_manager.go addSchedulingInformers+0`，:42）。
 
 #### 函数：(*ReplicaSetController).Run
-**源码：** `pkg/controller/replicaset/replica_set.go Run+0`（:302）
+**源码：** `pkg/controller/replicaset/replica_set.go#(*ReplicaSetController).Run+0`（定义行 :302）
 **执行流程：**
 1. 启动事件广播与 sink：`eventBroadcaster.StartStructuredLogging(3)`（+4，:306）、`StartRecordingToSink`（+5，:307），并 `defer Shutdown`（+6，:308）
 2. `WaitForNamedCacheSyncWithContext`：等待 RS/Pod（含 scheduling caches）informer 首次 list 完成（+21，:323）
 3. 启动 N 个 worker：`for i := 0; i < workers; i++`（+25，:327）内 `wait.UntilWithContext(ctx, rsc.worker, time.Second)`（+27，:329）
 4. 阻塞至 `ctx.Done()`（+30，:332）；退出时经 defer 执行 `queue.ShutDown()`（+15，:317）并 `wg.Wait()`（+16，:318）等 worker 收尾
 **前置条件：** 缓存必须先同步；未同步（`WaitForNamedCacheSyncWithContext` 返回 false）直接 return（+23，:324），不启动 worker。
-**关键修正：** Run 内**仅一处** `queue.ShutDown`（:317）；旧文「+27 第二处 ShutDown」在当前代码基准已不存在。
+**关键修正：** Run 内**仅一处** `queue.ShutDown`（`pkg/controller/replicaset/replica_set.go#(*ReplicaSetController).Run+15`（=第 317 行））；旧文「+27 第二处 ShutDown」在当前代码基准已不存在。
 
 #### 函数：(*ReplicaSetController).enqueueRS / enqueueRSAfter
 **源码：** `pkg/controller/replicaset/replica_set.go enqueueRS+0`（:396）/ `enqueueRSAfter+0`（:406）
@@ -96,7 +96,7 @@ RS/Pod informer 事件（add/update/delete）
 **返回值：** `bool`（queue 关闭时 false，结束 worker）。
 
 #### 函数：(*ReplicaSetController).syncReplicaSet
-**源码：** `pkg/controller/replicaset/replica_set.go syncReplicaSet+0`（:808）
+**源码：** `pkg/controller/replicaset/replica_set.go#(*ReplicaSetController).syncReplicaSet+0`（定义行 :808）
 **职责：** 单个 RS 的完整调谐。
 **参数：** `ctx`、`key string`（namespace/name）。
 **返回值：** `error`（非零导致 rate-limited 重入）。
@@ -123,7 +123,7 @@ syncReplicaSet (+0，:808)
 **关键设计：** NotFound 是正常事件（已删除），返回 nil 不重试（+28，:836）；status 每轮无条件更新（+76，:884，注释「Always updates status as pods come up or die」）；`MinReadySeconds > 0` 且 ready≠available 时安排 `FindMinNextPodAvailabilityCheck` 下次唤醒（+101~+107，:906~:911），作为 availability 检查的最后防线。
 
 #### 函数：(*ReplicaSetController).manageReplicas
-**源码：** `pkg/controller/replicaset/replica_set.go manageReplicas+0`（:678）
+**源码：** `pkg/controller/replicaset/replica_set.go#(*ReplicaSetController).manageReplicas+0`（定义行 :678）
 **职责：** 比对活跃 Pod 数与期望 Replicas，执行增删；明确不修改入参 activePods（:676~:677 注释「Does NOT modify <activePods>」）。
 **参数：** `ctx`、`activePods []*v1.Pod`、`rs *apps.ReplicaSet`、`podGroup *schedulingv1beta1.PodGroup`（**第 4 参，签名多行化** :678~:683）。
 **返回值：** `error`。
@@ -172,7 +172,7 @@ slowStartBatch(count, initialBatchSize, fn)
       if len(errCh) > 0 { return successes, <-errCh }   ← 本批有失败即停止放大
       remaining -= batchSize
 ```
-- **初始批量** `SlowStartInitialBatchSize`（controller_utils.go:87，=1）：第一批只建 1 个。
+- **初始批量** `pkg/controller/controller_utils.go#SlowStartInitialBatchSize+0`（定义行 :87，=1）：第一批只建 1 个。
 - **倍增**：每批成功则下一批翻倍（1→2→4→8…），直至 `count` 用尽。
 - **早期失败即停**：任一批有失败（`len(errCh) > 0`）立即返回，不继续放大——避免「配额不足时一次性打 N 个请求全失败」。
 
@@ -222,7 +222,7 @@ createPods(ctx, namespace, pod, object, controllerRef)
 **要点：**
 - 下发 create/delete 前先 Expect；informer 观测到对应 Pod 事件后 Observed 抵消（addPod :513 `CreationObserved`，deletePod :645 `DeletionObserved`）。
 - expectations 未满足期间 `SatisfiedExpectations=false`，syncReplicaSet 跳过 manageReplicas（`rsNeedsSync`，:844），只更新 status。
-- 兜底：expectations 有超时（`ExpectationsTimeout = 5 * time.Minute`，controller_utils.go:72；`isExpired` :223），Pod 事件丢失不会永久卡住；MinReady 检查队列也作兜底（:899~:911 注释）。
+- 兜底：expectations 有超时（`ExpectationsTimeout = 5 * time.Minute`，`pkg/controller/controller_utils.go#ExpectationsTimeout+0`（定义行 :72）；`isExpired` :223），Pod 事件丢失不会永久卡住；MinReady 检查队列也作兜底（:899~:911 注释）。
 - **归属修正：** 全部 expectations 类型与逻辑在 **`pkg/controller/controller_utils.go`**（包 `k8s.io/kubernetes/pkg/controller`），非 client-go。
 
 #### expectations 判定与并发语义深度拆解
@@ -240,17 +240,17 @@ expectations 解决的问题是「控制器刚下发一批 create/delete，但 i
 
 **期望的设置与抵消（原子计数）：**
 - `ControlleeExpectations` 用 `atomic.LoadInt64/Add` 维护 `add`/`del` 两个计数（`Fulfilled` :287、`GetExpectations` :291）；`Fulfilled` 即 `add<=0 && del<=0`（注释 :288 自问「atomic 为何不重要」）。
-- `ExpectCreations`（:234）/`ExpectDeletions`（:238）都委托 `SetExpectations`（:228）——**覆盖式**置 `add`/`del` 并刷新 `timestamp`（用于过期判定），而非累加。
+- `ExpectCreations`（`pkg/controller/controller_utils.go#(*ControllerExpectations).ExpectCreations+0`（定义行 :234））/`ExpectDeletions`（`pkg/controller/controller_utils.go#(*ControllerExpectations).ExpectDeletions+0`（定义行 :238））都委托 `SetExpectations`（`pkg/controller/controller_utils.go#(*ControllerExpectations).SetExpectations+0`（定义行 :228））——**覆盖式**置 `add`/`del` 并刷新 `timestamp`（用于过期判定），而非累加。
 - informer 侧抵消走 `LowerExpectations`（`CreationObserved` :261 / `DeletionObserved` :266 内部）：`exp.Add(-1, 0)` 或 `exp.Add(0, -1)` 原子递减。
 
 **过期兜底（`isExpired` 偏移：+223）：** `clk.Since(e.timestamp) > ExpectationsTimeout`。两条触发路径（SatisfiedExpectations 注释 +215 ～ +222）：
 - 下发 create/delete 后 >TTL 仍未观测到期望事件 → 期望过期，控制器醒来重新 create/delete 并重设期望。
 - 已满足期望且 >TTL 无需增删 → 期望过期，控制器继续运行但**不再设期望**，直到下次需要增删。
 
-**UIDTracking 变体（`UIDTrackingControllerExpectations`，:350）：** 在 `ControlleeExpectations` 之上记录「已请求删除的 Pod UID 集合」——`ExpectDeletions`（:371）存 UID 集；`DeletionObserved`（:390）**仅当 deleteKey 在集合内**才递减 del。这防止「删除请求与 informer 删除事件错配」导致的 del 计数错乱（例如删除的是同名不同 UID 的 Pod）。
+**UIDTracking 变体（`pkg/controller/controller_utils.go#UIDTrackingControllerExpectations+0`（定义行 :350））：** 在 `ControlleeExpectations` 之上记录「已请求删除的 Pod UID 集合」——`ExpectDeletions`（`pkg/controller/controller_utils.go#(*UIDTrackingControllerExpectations).ExpectDeletions+0`（定义行 :371））存 UID 集；`DeletionObserved`（`pkg/controller/controller_utils.go#(*UIDTrackingControllerExpectations).DeletionObserved+0`（定义行 :390））**仅当 deleteKey 在集合内**才递减 del。这防止「删除请求与 informer 删除事件错配」导致的 del 计数错乱（例如删除的是同名不同 UID 的 Pod）。
 
 **并发语义（源码可证）：**
-1. **计数原子、整体非原子**：单个 add/del 的增减是 atomic 的，但「读 add+del」与「减」之间无事务——`Fulfilled` 注释（:288）自问「为何 atomic 在此不重要」，因为控制器是单 worker 串行调谐同一 RS。
+1. **计数原子、整体非原子**：单个 add/del 的增减是 atomic 的，但「读 add+del」与「减」之间无事务——`Fulfilled` 注释（`pkg/controller/controller_utils.go#(*ControlleeExpectations).Fulfilled+1`（定义行 :287））自问「为何 atomic 在此不重要」，因为控制器是单 worker 串行调谐同一 RS。
 2. **覆盖而非累加**：每轮 `manageReplicas` 下发前用 `ExpectCreations/ExpectDeletions` 重置期望为本轮规模，避免上一轮残留计数累积。
 3. **失败回补**：慢启动批量创建中个别 Pod 创建失败时逐个 `CreationObserved` 回补（replica_set.go :745 ～ :751），使期望尽快归零、不靠 5min 超时兜底。
 
@@ -290,9 +290,9 @@ expectations 解决的问题是「控制器刚下发一批 create/delete，但 i
 - **行为验证**：`go test ./pkg/controller/replicaset/...`（含 expectations、slowStartBatch、getPodsToDelete 单测）可作为实现级回归；`hack/verify-gofmt.sh` 与 `make verify` 验证代码基准。
 - **未确认项**：无。scheduling 相关（PodGroup）行为以 feature gate `WorkloadWithDeployment` 与 `EnableWorkloadScheduling` 门控（`replica_set.go :154~:163`），默认开启；本文对新增参数与两处新增逻辑的偏移均按当前源码逐行核对。
 
-**基准同步核对（`88939239381` → `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`，2026-11-26）：**
+**基准同步核对（`88939239381` → `b58559745824becd5d88c9aeda9a45c8e4b9d674`，2026-12-15）：**
 - **代码零漂移**：`git diff --stat` 在漂移区间内对 `pkg/controller/replicaset`、`pkg/controller/replication`、`pkg/controller/controller_utils.go`、`pkg/controller/controller_ref_manager.go` 均为空输出——副本控制语义与全部锚点偏移不变，本文仅更新头部基准与下方 `RealPodControl` 文件归属。
-- **codegraph 抽查一致**：`manageReplicas+0`(:678，4 参签名不变)、`syncReplicaSet+0`(:808，体内 :815/:820/:831/:842/:844/:875/:884/:896/:906 偏移逐一吻合)、`slowStartBatch+0`(:944，倍增+早期失败即停不变)、`RealPodControl+0`(controller_utils.go:492，`OnWrite` :495)。
+- **codegraph 抽查一致**：`manageReplicas+0`(:678，4 参签名不变)、`syncReplicaSet+0`(:808，体内 :815/:820/:831/:842/:844/:875/:884/:896/:906 偏移逐一吻合)、`pkg/controller/replicaset/replica_set.go#slowStartBatch+0`(944，倍增+早期失败即停不变)、`pkg/controller/controller_utils.go#RealPodControl+0`（定义行 :492，`OnWrite` :495）。
 - **`podControlAdapter` 判定**：位于 `pkg/controller/replication/conversion.go:345`，实现 `PodControlInterface` 并包裹 `RealPodControl`（`replication_controller.go:61`）——属 sr_tools 已知假阳性（适配器内方法），本文不引用该符号，无需补写；RC 侧漂移不影响 RS 篇内容。
 
 [上一篇](07-scheduler调度与绑定.md) · [总目录](README.md) · [下一篇](09-kubelet同步循环.md)

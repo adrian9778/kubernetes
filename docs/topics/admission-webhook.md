@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 **admission webhook**（mutating + validating）讲透：两种 webhook 插件的装配、Dispatch 分发、webhook 调用与 patch 应用、失败语义（fail-open/fail-closed）。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上复核。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，统一写作 `` `完整路径.go` · `Symbol` `+N` ``（符号名不带 `func`/`type` 前缀、不带 receiver）。
 >
@@ -159,7 +159,7 @@ POST /api/v1/namespaces/default/pods
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上复核：
+本专题所有「符号+偏移」均在 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上复核：
 - mutating：`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/plugin.go` · `NewMutatingWebhook` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/plugin.go` · `a.Admit` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher.go` · `a.Dispatch` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher.go` · `a.callAttrMutatingHook` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher.go` · `newMutatingDispatcher` `+0`
 - validating：`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/plugin.go` · `NewValidatingAdmissionWebhook` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/plugin.go` · `a.Validate` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher.go` · `d.Dispatch` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher.go` · `newValidatingDispatcher` `+0`
 - chain：`staging/src/k8s.io/apiserver/pkg/admission/chain.go` · `NewChainHandler` `+0`、`staging/src/k8s.io/apiserver/pkg/admission/interfaces.go` · `Interface` `+0`

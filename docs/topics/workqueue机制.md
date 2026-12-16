@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 client-go 泛型 workqueue（基础队列 + delaying + rate-limiting 三层）的去重、延迟、限流重试、暂停、优雅排空语义讲透。它是**所有控制器/调度器/kubelet 配置源**共用的处理骨架。
 >
-> **代码基准**：adrian @ `6bf0bfd51d7`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上用 codegraph 回核（当前工作区 HEAD 为 `fafe132f3c9`，晚数个提交，`staging/src/k8s.io/client-go/util/workqueue/` 三文件无差异，锚点一致）。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上用 codegraph 回核（当前工作区 HEAD 为 `fafe132f3c9`，晚数个提交，`staging/src/k8s.io/client-go/util/workqueue/` 三文件无差异，锚点一致）。
 >
 > **锚点记法**：符号体内偏移以符号声明行为 **+0**，如 `Add+0`（定义行）、`Add+3`（声明行后第 3 行）。staging 文件一律写完整路径（含 `staging/src/k8s.io/`）。
 >
@@ -224,10 +224,10 @@ for {
 
 | limiter | 关键方法锚点 | 行为 |
 |---|---|---|
-| `` `TypedItemExponentialFailureRateLimiter` `` | `When+0` / `NumRequeues+0` / `Forget+0` | `When`：`exp=failures[item]` 后自增，`baseDelay × 2^exp`，封顶 `maxDelay` 且防 `math.MaxInt64` 溢出；`Forget`：`delete(failures, item)` |
-| `` `TypedBucketRateLimiter` `` | `When+0` / `NumRequeues+0` / `Forget+0` | `When` 返回 `Limiter.Reserve().Delay()`；`NumRequeues` 恒 0；`Forget` 空操作 |
-| `` `TypedMaxOfRateLimiter` `` | `When+0` / `NumRequeues+0` / `Forget+0` | 遍历所有子 limiter 取 max（`Forget` 全部广播） |
-| `` `TypedItemFastSlowRateLimiter` `` | `When+0` / `NumRequeues+0` / `Forget+0` | 前 `maxFastAttempts` 次用 `fastDelay`，之后 `slowDelay` |
+| `` `TypedItemExponentialFailureRateLimiter` `` | `TypedItemExponentialFailureRateLimiter.When+0` / `TypedItemExponentialFailureRateLimiter.NumRequeues+0` / `TypedItemExponentialFailureRateLimiter.Forget+0` | `When`：`exp=failures[item]` 后自增，`baseDelay × 2^exp`，封顶 `maxDelay` 且防 `math.MaxInt64` 溢出；`Forget`：`delete(failures, item)` |
+| `` `TypedBucketRateLimiter` `` | `TypedBucketRateLimiter.When+0` / `TypedBucketRateLimiter.NumRequeues+0` / `TypedBucketRateLimiter.Forget+0` | `When` 返回 `Limiter.Reserve().Delay()`；`NumRequeues` 恒 0；`Forget` 空操作 |
+| `` `TypedMaxOfRateLimiter` `` | `TypedMaxOfRateLimiter.When+0` / `TypedMaxOfRateLimiter.NumRequeues+0` / `TypedMaxOfRateLimiter.Forget+0` | 遍历所有子 limiter 取 max（`Forget` 全部广播） |
+| `` `TypedItemFastSlowRateLimiter` `` | `TypedItemFastSlowRateLimiter.When+0` / `TypedItemFastSlowRateLimiter.NumRequeues+0` / `TypedItemFastSlowRateLimiter.Forget+0` | 前 `maxFastAttempts` 次用 `fastDelay`，之后 `slowDelay` |
 
 **退避序列（默认 exponential）：** `When` 首次 `exp=0` → `base×2^0`，即 5ms → 10ms → 20ms → 40ms → … → 1000s（封顶）。注：`NumRequeues` 返回的是**已失败次数**（自增后的值），首次失败返回 1。
 
@@ -298,7 +298,7 @@ flowchart TD
 | 处理中不丢更新 | `queue.go` · `Add+0`（processing 分支）+ `Done+0`（dirty 命中重入队） | 处理期间对象又变，处理完重入队 |
 | 优雅退出 | `queue.go` · `Get+0`（`shutdown=true`）、`ShutDown+0`、`ShutDownWithDrain+0` | worker 排空后退出，不悬挂、不丢在途更新 |
 | 暂停/恢复 | `queue.go` · `Pause+0`/`Resume+0` | 需要时冻结分发（如驱逐/维护窗口），Add/Forget 不受影响 |
-| 失败指数退避 | `rate_limiting_queue.go` · `AddRateLimited+0`、`default_rate_limiters.go` · `When+0` | 失败不打爆 apiserver |
+| 失败指数退避 | `rate_limiting_queue.go` · `AddRateLimited+0`、`default_rate_limiters.go` · `TypedItemExponentialFailureRateLimiter.When+0` | 失败不打爆 apiserver |
 | 成功清计数 | `rate_limiting_queue.go` · `Forget+0`、`default_rate_limiters.go` · `` `TypedItemExponentialFailureRateLimiter.Forget` `` `+0` | 下次失败从 base 重新退避；漏调则永久跟踪 |
 | 延迟项只缩短 | `delaying_queue.go` · `insert+0` | 避免后到的长延迟覆盖更早的紧迫重试 |
 
@@ -346,7 +346,7 @@ workqueue 包已全面泛型化，本文涉及的泛型符号如下（**均已�
 ### 9.1 锚点回核
 
 本专题所有「符号+偏移」均在基准上用 codegraph_explore 回核（staging 完整路径）：
-- `queue.go`：`` `TypedInterface` `` `+0`、`` `Typed` `` `+0`、`` `Queue` `` `+0`、`` `DefaultQueue` `` `+0`、`` `NewTypedWithConfig` `` `+0`、`` `newQueue` `` `+0`、`Add+0`、`Len+0`、`Get+0`、`Done+0`、`Pause+0`、`Resume+0`、`ShutDown+0`、`ShutDownWithDrain+0`、`ShuttingDown+0`、`updateUnfinishedWorkLoop+0`
+- `queue.go`：`` `TypedInterface` `` `+0`、`` `Typed` `` `+0`、`` `Queue` `` `+0`、`` `DefaultQueue` `` `+0`、`` `NewTypedWithConfig` `` `+0`、`` `newQueue` `` `+0`、`Add+0`、`Typed.Len+0`、`Get+0`、`Done+0`、`Pause+0`、`Resume+0`、`ShutDown+0`、`ShutDownWithDrain+0`、`ShuttingDown+0`、`updateUnfinishedWorkLoop+0`
 - `delaying_queue.go`：`` `TypedDelayingInterface` `` `+0`、`delayingType` `+0`、`waitFor` `+0`、`` `waitForPriorityQueue` `` `+0`、`` `newDelayingQueue` `` `+0`、`AddAfter+0`、`waitingLoop+0`、`insert+0`、`maxWait+0`、`` `pausableDelayingType` `` `+0`
 - `rate_limiting_queue.go`：`` `TypedRateLimitingInterface` `` `+0`、`rateLimitingType` `+0`、`` `NewTypedRateLimitingQueueWithConfig` `` `+0`、`AddRateLimited+0`、`NumRequeues+0`、`Forget+0`、`` `pausableRateLimitingType` `` `+0`
 - `default_rate_limiters.go`：`` `TypedRateLimiter` `` `+0`、`` `DefaultTypedControllerRateLimiter` `` `+0`、`` `DefaultControllerRateLimiter` `` `+0`、`` `TypedBucketRateLimiter` `` `+0`（`When`/`NumRequeues`/`Forget` 各 `+0`）、`` `TypedItemExponentialFailureRateLimiter` `` `+0`（`When`/`NumRequeues`/`Forget` 各 `+0`）、`` `TypedMaxOfRateLimiter` `` `+0`、`` `TypedItemFastSlowRateLimiter` `` `+0`

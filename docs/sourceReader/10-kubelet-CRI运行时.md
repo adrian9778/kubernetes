@@ -3,7 +3,7 @@
 # kubelet CRI 运行时
 > **层级**：第四层——函数级源码解析。
 > **范围**：kubeGenericRuntimeManager.SyncPod 的 sandbox/container 执行、镜像拉取、CRI gRPC 客户端落点。
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区源码干净），Go 1.27.4。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区源码干净），Go 1.27.5。
 
 ## 1. 生产视角：CRI 执行对外行为与可见结果
 
@@ -131,7 +131,7 @@ startContainer (+0)
 **源码：** `[staging] cri-client/pkg/remote_runtime.go#NewRemoteRuntimeService+0`
 **职责：** 建立到运行时 endpoint 的 gRPC 连接（grpc.NewClient），构造 `runtimeapi.NewRuntimeServiceClient(conn)`，包装为 remoteRuntimeService。
 **Deprecated：** 本函数已标记 `Deprecated`（NewRemoteRuntimeService-3 ～ -1），推荐 `NewRemoteRuntimeServiceBuilder`（#NewRemoteRuntimeServiceBuilder+0）。
-**被调用：** kubelet 启动时经 `NewRemoteRuntimeServiceBuilder`（kubelet.go#NewRemoteRuntimeServiceBuilder+0 调用点）构造，外层再包 metrics instrumentation（kubelet.go#NewInstrumentedRuntimeService+0 调用点 `cri.NewInstrumentedRuntimeService`）；gRPC stub 在 `validateServiceConnection` 内 `runtimeapi.NewRuntimeServiceClient(conn)`（#validateServiceConnection 内，remote_runtime.go 当前 :254）。
+**被调用：** kubelet 启动时经 `NewRemoteRuntimeServiceBuilder`（`pkg/kubelet/kubelet.go#PreInitRuntimeService+9`（定义行 :431）调用点）构造，外层再包 metrics instrumentation（`pkg/kubelet/kubelet.go#PreInitRuntimeService+17`（定义行 :431）调用点 `cri.NewInstrumentedRuntimeService`）；gRPC stub 在 `validateServiceConnection` 内 `runtimeapi.NewRuntimeServiceClient(conn)`（#validateServiceConnection 内，remote_runtime.go 当前 :254）。
 
 ### 函数：(*remoteRuntimeService).RunPodSandbox / CreateContainer / StartContainer
 **源码：** `[staging] cri-client/pkg/remote_runtime.go#RunPodSandbox+0 / #CreateContainer+0 / #StartContainer+0`
@@ -157,7 +157,7 @@ kubeGenericRuntimeManager.SyncPod
       ├── remoteRuntimeService.CreateContainer
       └── remoteRuntimeService.StartContainer
 ```
-**构建链：** `NewRemoteRuntimeServiceBuilder`（#NewRemoteRuntimeServiceBuilder+0）→ `Build` → kubelet.go 调用点（#NewRemoteRuntimeServiceBuilder 调用处）；metrics 包装 `cri.NewInstrumentedRuntimeService`（kubelet.go#NewInstrumentedRuntimeService 调用处）；gRPC stub 构造 `runtimeapi.NewRuntimeServiceClient(conn)`（remote_runtime.go#validateServiceConnection 内）。
+**构建链：** `NewRemoteRuntimeServiceBuilder`（`staging/src/k8s.io/cri-client/pkg/remote_runtime.go#NewRemoteRuntimeServiceBuilder+0`（定义行 :113））→ `Build` → kubelet 调用点（`pkg/kubelet/kubelet.go#PreInitRuntimeService+9`（定义行 :431））；metrics 包装 `cri.NewInstrumentedRuntimeService`（`pkg/kubelet/metrics/cri/instrumented_services.go#NewInstrumentedRuntimeService+0`（定义行 :35），调用点 `pkg/kubelet/kubelet.go#PreInitRuntimeService+17`）；gRPC stub 构造 `runtimeapi.NewRuntimeServiceClient(conn)`（remote_runtime.go#validateServiceConnection 内）。
 
 ## 5b 镜像拉取与镜像 GC 深度拆解
 
@@ -263,6 +263,23 @@ SyncPod (kuberuntime_manager.go#SyncPod+0)
 3. **PullImage 必须先于 CreateContainer**：CreateContainer 的 config 引用镜像引用，镜像不在本地则 Create 失败。
 4. **CreateContainer 必须先于 StartContainer**：先建后启，PreStartContainer 钩子夹在两者之间。
 
+### 5d CRI 侧 user namespace / cgroup namespace 的合法性契约（KEP-5714）
+
+user namespace 与 cgroup namespace 的组合不是任意的，**合法组合由 CRI 在 proto 注释里写成对运行时的硬要求**，kubelet 侧按此构造 `PodSandboxConfig`，运行时侧必须拒绝越界组合：
+
+| 组合 | 是否允许 | 依据 |
+|---|---|---|
+| user namespace = `POD` / `NODE` | 允许 | `staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto#UserNamespace+0`（定义行 :448）注释「currently supports only POD and NODE, not CONTAINER OR TARGET」 |
+| user namespace = `CONTAINER` / `TARGET` | **不允许** | 同上 |
+| cgroup namespace = `CONTAINER` / `NODE` | 允许 | `staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto#CgroupNamespace+0`（定义行 :461） |
+| cgroup namespace = `POD` / `TARGET` | **不允许**（MUST fail） | 同上，`+8`（=第 468 行）注释「MUST fail container creation for POD or TARGET」 |
+| cgroup namespace = `NODE` + `CGROUP_MOUNT_MODE_READ_WRITE` 且容器非特权 | **不允许**（MUST fail） | 同上 `+7`（=第 467 行） |
+| cgroup namespace = `NODE` 且 user namespace = `POD` | **不允许**（MUST fail） | 同上 `+8`（=第 468 行）末句 |
+
+**为什么 POD 模式的 cgroup namespace 被禁：**注释写明原因——POD 模式下「a cgroup namespace shared by all containers in a pod would be rooted at the cgroup of one of the containers, not at the cgroup of each container」，即共享的 cgroup namespace 只能挂在某一个容器的 cgroup 上，语义上是错的，所以直接不允许而非「尽力实现」。
+
+> 第 4 条（NODE + 非特权 READ_WRITE）与第 5 条（cgroup NODE + user POD）都是 KEP-5714 补充进注释的：前者防止非特权容器拿到可写的宿主 cgroup 视图，后者防止 user namespace 已隔离时 cgroup namespace 仍指向宿主。**这类组合必须在运行时侧拒绝，kubelet 不做二次校验**——所以文档/实现两侧读的都是这段 proto 注释。
+
 ## 6. 关键边界与错误
 | 场景 | 行为 |
 |---|---|
@@ -283,7 +300,7 @@ SyncPod (kuberuntime_manager.go#SyncPod+0)
 - **in-place restart 的容器移除前移**：`ContainersToReset` 在 `computePodActions` 决策阶段产出、在 SyncPod Step 3 落地为 `RemoveContainer`（必要时先 0 grace period kill，kill reason `reasonRestartAllContainers`，`kuberuntime_manager.go` · `Const:reasonRestartAllContainers`），使 RestartAllContainers 不必等容器 GC 即可清掉旧运行实例。
 
 **验证：**
-- 所有函数位置、内部偏移、CRI 客户端落点、kubelet 调用点均按当前代码基准 adrian@`6bf0bfd5`（2026-11-26）逐行核实（见 `.progress/evidence/10.md` 证据索引）。
+- 所有函数位置、内部偏移、CRI 客户端落点、kubelet 调用点均按当前代码基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15）逐行核实（见 `.progress/evidence/10.md` 证据索引）。
 - 关键差异（当前绝对行号，供核对）：`SyncPod` 起点由旧基准 :1854 漂移至 :2365（+511）；`computePodActions` :1388 → :1859（+471）；`startContainer` :213、`createPodSandbox` :43 未变；`kuberuntime_sandbox.go` 与 `[staging] cri-client/pkg/remote_runtime.go` 本轮无改动，锚点沿用。
 - 本轮新增/修正内容：SyncPod 启动序列由「Step 7 ephemeral 收尾」扩为「Step 7 ephemeral / Step 8 init / Step 9 常规」三段，并补 `startWithInitState`+`lazyStart` 懒初始化结构；Resize 触发条件由 `UpdatePodResources`/`UpdatePodLevelResources` 改为 `PodCgroupResourcesToUpdate`；computePodActions 补入 actuated Pod 对账、动态卷就绪门控（推迟启动）、Pod 级 cgroup 资源计算与 `getContainersToReset` 的 source/target 分类；`pkg/kubelet/container/runtime.go` 的 `RuntimeHandler` 新增 `SupportsCgroupNamespaces`、`PodStatus` 新增 `HasRunningOrUnknownContainer`、`Runtime.InitializeActuatedPod` 增加 `podStatus` 参数。
 

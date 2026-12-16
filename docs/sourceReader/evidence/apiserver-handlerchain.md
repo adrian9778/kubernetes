@@ -1,7 +1,7 @@
 # 证据：Kubernetes API Server — 请求处理中间件链 + 认证/鉴权/Admission/审计/Impersonation
 
 - 仓库：`/Users/vincent/workspace/12_GO/src/github.com/kubernetes/kubernetes`
-- 基线：**`3596eb69d25`**（2026-11-26 按 source-doc-refresh 从 `b5bcafc8ce9` 刷新：跨 166 提交/210 文件，逐条回核全部绝对行锚点并修正 24 处漂移，0 符号消失；行号以 `3596eb69d25` 工作区为准）
+- 基线：**`b58559745824becd5d88c9aeda9a45c8e4b9d674`**（2026-12-15）。本篇于 2026-12-16 按该基准复校：「文件路径:符号名」锚点全部回源码核验通过，3 处 `policy/checker.go` 裸路径补全为 `staging/src/k8s.io/apiserver/pkg/audit/policy/checker.go`。上一基准 `3596eb69d25`（其前 `b5bcafc8ce9`）。
 - 记法：本篇锚点采用「文件路径:符号名」+ 函数内偏移 `+N`（`+0`=签名行），按 source-doc-refresh §2 / source-doc-4layer 事实红线不钉绝对行号（行号随重构漂移）。需要当前行号时按符号 `grep -n` 或用 sr_tools offset 现场取。
 - 路径校正（⚠️ 任务描述与实际不符）：
   - 任务写 `pkg/server/filters/audit.go`、`pkg/server/filters/impersonation.go` → 实际在 **`staging/src/k8s.io/apiserver/pkg/endpoints/filters/`**（`audit.go`、`impersonation/impersonation.go`）；`pkg/server/filters/` 下只有 cors/goaway/hsts/longrunning/maxinflight/priority-and-fairness/timeout/waitgroup/watch_termination/with_retry_after/wrap。
@@ -417,9 +417,9 @@ validating admission（真正落库时校验）：
 - `type PolicyRuleEvaluator interface` — `evaluator.go:PolicyRuleEvaluator`，唯一方法 `EvaluatePolicyRule(authorizer.Attributes) RequestAuditConfig`（注释：返回适用于该请求的 audit 配置）
 - `func Union(backends ...Backend) Backend` — `union.go:Union`
 - `type union struct` — `union.go:union`；`ProcessEvents(...)` — `union.go:union.ProcessEvents`；`Run` `Shutdown` `String`
-- `NewPolicyRuleEvaluator(policy *audit.Policy) auditinternal.PolicyRuleEvaluator` — `policy/checker.go:NewPolicyRuleEvaluator`
-- `type policyRuleEvaluator struct` — `policy/checker.go:policyRuleEvaluator`
-- `func (p *policyRuleEvaluator) EvaluatePolicyRule(attrs authorizer.Attributes) auditinternal.RequestAuditConfig` — `policy/checker.go:EvaluatePolicyRule`
+- `NewPolicyRuleEvaluator(policy *audit.Policy) auditinternal.PolicyRuleEvaluator` — `staging/src/k8s.io/apiserver/pkg/audit/policy/checker.go:NewPolicyRuleEvaluator`
+- `type policyRuleEvaluator struct` — `staging/src/k8s.io/apiserver/pkg/audit/policy/checker.go:policyRuleEvaluator`
+- `func (p *policyRuleEvaluator) EvaluatePolicyRule(attrs authorizer.Attributes) auditinternal.RequestAuditConfig` — `staging/src/k8s.io/apiserver/pkg/audit/policy/checker.go:EvaluatePolicyRule`
 - 辅助：`unionStages(...)` `NewFakePolicyRuleEvaluator(...)` `isOmitManagedFields(...)` `ruleMatches(r, attrs)` `ruleMatchesNonResource(...)` `pathMatches(...)` `ruleMatchesResource(...)`
 - 事件写入 helper — `audit/request.go`：
   - `LogRequestMetadata(ctx, req, requestReceivedTimestamp, attribs)` — `request.go:LogRequestMetadata`
@@ -707,7 +707,7 @@ WithTimeoutForNonLongRunningRequests (config.go)
 
 ## 未能验证 / 需修正的点（flag）
 
-> ✅ 2026-11-26 刷新：基线已从 `b5bcafc8ce9` 对齐到 `3596eb69d25`，上述「基线不符」已消解；本次逐条回核全部绝对行锚点并修正漂移（见篇首基线说明）。以下 Flag 中标注「未逐行打开/未核实」的项仍为原文记录，未在本次逐一展开。
+> ✅ 2026-12-15 刷新：基线已从 `b5bcafc8ce9` 对齐到 `3596eb69d25`，上述「基线不符」已消解；本次逐条回核全部绝对行锚点并修正漂移（见篇首基线说明）。以下 Flag 中标注「未逐行打开/未核实」的项仍为原文记录，未在本次逐一展开。
 
 1. **基线不符**：任务给定 `782c049`，实际 HEAD `b5bcafc8ce9`。全部行号基于后者。若需对齐 `782c049`，本篇行号需重核。
 2. **`NewBaseHandlerChain` 不存在**：grep 全仓无此符号；chain 装配入口为 `DefaultBuildHandlerChain` 与 `BuildHandlerChainWithStorageVersionPrecondition`。

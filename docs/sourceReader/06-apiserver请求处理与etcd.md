@@ -3,7 +3,7 @@
 # apiserver 请求处理与 etcd
 > **层级**：第四层——函数级源码解析。
 > **范围**：POST 创建 Pod 的 handler 内部全流程、Pod strategy 默认化与校验、泛型 Store.create、etcd3 写入与冲突处理。
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26），Go 1.27.4。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15），Go 1.27.5。
 
 ## 0. 生产视角：一次 POST 创建 Pod 的请求怎么进来、怎么结束
 
@@ -53,13 +53,13 @@ POST /api/v1/namespaces/default/pods/nginx  # 命名创建（name 来自 URL 路
 > 偏移记法：`文件:符号+偏移` 表示符号当前行号与内部语句的相对位置；`create.go` 的 createHandler 闭包基线 = 闭包开括号行 `createHandler+1`（:54，函数定义 `createHandler+0` :53）；其余函数基线 = 函数体首个语句行。本节所有行号均已按基准 HEAD 复核。
 
 ### 函数：CreateResource
-**源码：** `[staging] endpoints/handlers/create.go CreateResource+0`（:245）
+**源码：** `staging/src/k8s.io/apiserver/pkg/endpoints/handlers/create.go#CreateResource+0`（定义行 :245）
 **职责：** 入口适配，直接返回 `createHandler(r, scope, admission, false)` 构造的 handler 闭包。
 **参数：** `r rest.Creater`、`scope *RequestScope`、`admission admission.Interface`。
 **调用方：** 资源 REST 安装（`InstallREST` 为每个 resource 注册该 HandlerFunc）。
 
 ### 函数：createHandler
-**源码：** `[staging] endpoints/handlers/create.go createHandler+0`（:53）
+**源码：** `staging/src/k8s.io/apiserver/pkg/endpoints/handlers/create.go#createHandler+0`（定义行 :53）
 **所属：** 包 handlers
 **职责：** Pod 创建的完整请求处理。
 **参数（外层）：** `r rest.NamedCreater`、`scope *RequestScope`、`admit admission.Interface`、`includeName bool`（集合创建为 false）。
@@ -101,7 +101,7 @@ POST /api/v1/namespaces/default/pods/nginx  # 命名创建（name 来自 URL 路
 **副作用：** 审计日志、span、watch 广播（存储成功后由 storage 层触发）。
 
 ### 函数：AdmissionToValidateObjectFunc
-**源码：** `[staging] registry/rest/create.go AdmissionToValidateObjectFunc+0`（:218）
+**源码：** `staging/src/k8s.io/apiserver/pkg/registry/rest/create.go#AdmissionToValidateObjectFunc+0`（定义行 :218）
 **职责：** 把 admission 的 validating 阶段（固定 Attributes）包成 Store 需要的 `ValidateObjectFunc`。
 **关键逻辑：** 返回的函数在被调用时执行 `admit.Validate(ctx, finalAttributes, o)`（finalAttributes 重建，把 staticAttributes 的 name 换为对象实际 name 以覆盖 generateName）；deep copy 语义由调用侧保证（Store.create 传入 deep copy）。
 
@@ -167,15 +167,15 @@ POST /api/v1/namespaces/default/pods/nginx  # 命名创建（name 来自 URL 路
 3. **顺序即语义**：`AllOrderedPlugins` 固定执行顺序，内置插件间有依赖（如 NamespaceLifecycle 须早于依赖 namespace 的插件）；注册顺序无关，避免初始化竞态。
 
 ### 函数：(*Store).Create
-**源码：** `[staging] generic/registry/store.go e.Create+0`（:564）
+**源码：** `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go#(*Store).Create+0`（定义行 :564）
 **职责：** 命名创建分流：对象带 `generateName` 而无 `name` 走 `createWithGenerateNameRetry`（最多 `maxNameGenerationCreateAttempts` 次冲突重试），否则直接委托 `e.create`。
 
 ### 函数：(*Store).create
-**源码：** `[staging] generic/registry/store.go e.create+0`（:595）
+**源码：** `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go#(*Store).create+0`（定义行 :595）
 **职责：** 通用创建主流程。
 **参数：** `ctx`、`obj`（Pod）、`createValidation rest.ValidateObjectFunc`、`options *metav1.CreateOptions`。
 **返回值：** `runtime.Object, error`。
-**执行流程（以函数体首语句 `e.create+1`（:596）为基线 +0）：**
+**执行流程（以函数体首语句 `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go#(*Store).create+1`（定义行 :595）为基线 +0）：**
 1. meta.Accessor（+3）→ `FillObjectMetaSystemFields`：填 UID/CreationTimestamp（+6）
 2. GenerateName 场景调 `CreateStrategy.GenerateName`（+7 ～ +9；本场景 name 已指定，跳过）
 3. `BeginCreate` 钩子（+12 ～ +21，Pod 未用，finishCreate=finishNothing）
@@ -194,7 +194,7 @@ POST /api/v1/namespaces/default/pods/nginx  # 命名创建（name 来自 URL 路
 **后置加工说明：** create 成功后仅调用 `e.AfterCreate(out, options)`（`e.create+74~+76`，AfterCreate 字段定义 `Store+88`），**无对象后置 Decorator**——`Decorator` 词仅出现在存储配置装饰（`e.CompleteWithOptions+109` DecodeDecorator、`e.CompleteWithOptions+112`、`e.CompleteWithOptions+119` opts.Decorator，装饰 storage.Interface 后端），create 期无对象 Decorator。
 
 ### 函数：BeforeCreate
-**源码：** `[staging] registry/rest/create.go BeforeCreate+0`（:103）
+**源码：** `staging/src/k8s.io/apiserver/pkg/registry/rest/create.go#BeforeCreate+0`（定义行 :103）
 **职责：** 校验前置元数据 + 执行 strategy 的默认化与声明式校验。
 **执行流程（以函数体首语句 `BeforeCreate+1`（:104）为基线 +0）：**
 1. `objectMetaAndKind` 取 meta 与 kind（+0）
@@ -202,11 +202,11 @@ POST /api/v1/namespaces/default/pods/nginx  # 命名创建（name 来自 URL 路
 3. 确认 GenerateName 已生成（+11 ～ +13）
 4. 取 ctx 中 namespace 并核对对象 namespace（+16 ～ +22）
 5. `strategy.PrepareForCreate`（+24）
-6. `ValidateCreate`（声明式校验，+26 ～ +29）；有错聚合成 Invalid（422）
+6. `ValidateCreate`（声明式校验，+26 ～ +29，`staging/src/k8s.io/apiserver/pkg/registry/rest/create.go#ValidateCreate+0`，定义行 :145）；有错聚合成 Invalid（422）
 7. warnings（+31 ～ +33）；Canonicalize（+35）
 
 ### 函数：podStrategy.PrepareForCreate
-**源码：** `pkg/registry/core/pod/strategy.go podStrategy.PrepareForCreate+0`（:88）
+**源码：** `pkg/registry/core/pod/strategy.go#podStrategy.PrepareForCreate+0`（定义行 :88）
 **职责：** Pod 创建默认化。
 **内部步骤（以函数体首语句 `podStrategy.PrepareForCreate+1`（:89）为基线 +0）：**
 1. Generation 置 1（+1）
@@ -219,16 +219,16 @@ POST /api/v1/namespaces/default/pods/nginx  # 命名创建（name 来自 URL 路
 **副作用：** 就地修改 Pod；无 IO。
 
 ### 函数：podStrategy.Validate
-**源码：** `pkg/registry/core/pod/strategy.go podStrategy.Validate+0`（:128）
+**源码：** `pkg/registry/core/pod/strategy.go#podStrategy.Validate+0`（定义行 :128）
 **职责：** 组装校验选项后调用 `corevalidation.ValidatePodCreate`（容器规范、资源、安全上下文、卷、亲和等的声明式校验全集）。
 **返回值：** `field.ErrorList`；非空即导致 422。
 
 ### 函数：etcd3 store.Create
-**源码：** `[staging] storage/etcd3/store.go s.Create+0`（:293）
+**源码：** `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go#(*store).Create+0`（定义行 :293）
 **职责：** 对象落 etcd。
 **参数：** `ctx`、`key`、`obj`、`out`、`ttl uint64`。
 **返回值：** `error`。
-**执行流程（以函数体首语句 `s.Create+1`（:294）为基线 +0）：**
+**执行流程（以函数体首语句 `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go#(*store).Create+1`（定义行 :293）为基线 +0）：**
 ```text
 Create (+0)
 ├── 1. prepareKey 加命名空间前缀 (+0 ～ +3)
@@ -322,9 +322,9 @@ CreateResource → createHandler 闭包
 - **创建冲突用 expectedRev=0 表达**：`OptimisticPut` 以 expectedRev=0 构造「仅当 key 不存在才成功」的事务，失败返回 `KeyExists`（`s.Create+51`），由 Store.create 解释为 AlreadyExists（409）；这保证同一 key 不可能被两个并发创建同时写入。
 - **幂等与重试**：对象过大时清 managedFields 重试一次（`createHandler+159~+164`）；generateName 冲突由 `createWithGenerateNameRetry` 重试。
 
-**验证结论（基准 HEAD 6bf0bfd，2026-11-26）：**
+**验证结论（基准 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`，2026-12-15）：**
 - 本目录全部符号在位，签名与旧文档一致，无消失项。
-- **本轮（8893923 → 6bf0bfd）核对**：请求处理与 etcd 写入主链路**无语义变化**。`createHandler`（def 53）、`CreateResource`（def 245）、`Store.Create`（def 564）、`Store.create`（def 595）、etcd3 `store.Create`（def 293）、`podStrategy` 全套（61/68/88/128）、`BeforeCreate`（103）、`AdmissionToValidateObjectFunc`（218）def 行均与上轮一致。
+- **本轮（8893923 → `b58559745824becd5d88c9aeda9a45c8e4b9d674`）核对**：请求处理与 etcd 写入主链路**无语义变化**。`createHandler`（def 53）、`CreateResource`（def 245）、`Store.Create`（def 564）、`Store.create`（def 595）、etcd3 `store.Create`（def 293）、`podStrategy` 全套（61/68/88/128）、`BeforeCreate`（103）、`AdmissionToValidateObjectFunc`（218）def 行均与上轮一致。
 - **etcd3 Update/Delete 已改 TxnDelegator 代理模式**（`storeTxnDelegator` 实现 `storage.TxnDelegator` 的 `GetCurrentState`/`UpdateOnce`/`DeleteOnce`，cacher 侧 `txnDelegator` 代理 watch cache），但**仅作用于 Update/Delete 路径**；本篇讲的 Create 仍由 `store.Create` 直连 `OptimisticPut(expectedRev=0)`，不经代理。故本篇不受影响，Update 路径另见 etcd3写入路径篇。
 - **本轮修正两处陈述性漂移**：`progressNotifyEvent` def 行 80→86；etcd3 Create 第 4 步 versioner 方法名 `PrepareObjectResourceVersion`→`PrepareObjectForStorage`（当前源码 `s.versioner.PrepareObjectForStorage`）。
 - 关键差异确认：Store.create 后置加工仅 `AfterCreate`，**无对象后置 Decorator**；etcd3 包内无独立 `Write`，create 直接走 `OptimisticPut`。

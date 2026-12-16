@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 API Server（kube-apiserver + generic apiserver + kube-aggregator + apiextensions-apiserver）从**进程启动**到**一次请求落 etcd** 的全链路讲透，覆盖启动装配、路由注册、请求处理中间件链、CRUD handlers、storage 层、watch、聚合层、discovery。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。所有「符号+偏移」均在该基准上用 MCP `codegraph_explore` 回核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上用 MCP `codegraph_explore` 回核。
 >
 > **锚点记法**：`<完整文件路径>` · `<符号名>` `+<偏移>`。`+0` = 声明行；符号名不带 `func`/`type` 前缀、不带 receiver（如 `(s *store) Create` 写作 `store.Create`）。一律用符号+偏移定位，不使用绝对行号。
 >
@@ -313,6 +313,16 @@ APIInstaller.Install()
 
 > 说明：`WithAuthentication`/`WithAuthorization` 均定义在 **`endpoints/filters/`** 包（`genericapifilters` 别名），**不在** `admission/chain.go`——admission 包里只有 `NewChainHandler`（`staging/src/k8s.io/apiserver/pkg/admission/chain.go` · `NewChainHandler` `+0`）这条 admission 链。两者在 `DefaultBuildHandlerChain` 里的装配点分别是 `+54`（authn）与 `+13`（authz，feature gate 关闭时走 `WithAuthorization` 分支）。
 
+**错误响应统一走 `metav1.Unversioned`（不再跟随请求路径的 group/version）：** 401/400/404/503 这些**在资源类型之外**产生的 `Status` 对象，编码时不需要、也不应该依赖请求路径解析出的 `GroupVersion`。旧写法 `schema.GroupVersion{Group: requestInfo.APIGroup, Version: requestInfo.APIVersion}` 有两个问题：①对 `/healthz`、`/openapi/v2`、聚合路径等非资源请求，`RequestInfo` 里根本没有 GV，构造出的是零值；②即便有 GV，让编码器按它选序列化器等于**用一个可能与响应内容无关的版本去解释一个 unversioned 对象**。现在三处都固定传 `metav1.Unversioned`：
+
+| 位置 | 符号 | 改动 |
+|---|---|---|
+| 认证失败 401 | `staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication.go#Unauthorized+0`（定义行 :128） | `ErrorNegotiated(apierrors.NewUnauthorized("Unauthorized"), s, metav1.Unversioned, w, req)` |
+| 请求超时/失败审计路径 | `staging/src/k8s.io/apiserver/pkg/endpoints/filters/request_deadline.go#failedErrorHandler+0`（定义行 :136） | `ErrorNegotiated(statusError, s, metav1.Unversioned, w, req)` |
+| 404 兜底 | `staging/src/k8s.io/apiserver/pkg/util/notfoundhandler/not_found_handler.go#(*Handler).ServeHTTP+0`（定义行 :44） | 两处 `ErrorNegotiated(..., metav1.Unversioned, ...)`（:53 / :65） |
+
+注释原文：「Status is unversioned: the encoder must not depend on the group and version of the request path.」顺带的效果是 `RequestInfo` 只用来判断「有没有」，不再读它的 `APIGroup`/`APIVersion` 字段（`if _, found := genericapirequest.RequestInfoFrom(ctx); !found`）。
+
 **认证/鉴权链的装配位置：** authenticator 链在 `pkg/kubeapiserver/authenticator/config.go`（`Config.New`）装配：requestheader → x509 → token-file/legacy-SA/JWT-SA/bootstrap/OIDC/webhook → union。authorizer 链在 `pkg/kubeapiserver/authorizer/config.go` + `reload.go`（Node/ABAC/RBAC/Webhook/AlwaysAllow 各 mode builder）。
 
 **审计与模拟（精确锚点）：**
@@ -531,7 +541,7 @@ proxyHandler.ServeHTTP(w, req)
 
 ### 8.1 代码回核
 
-本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上用 MCP `codegraph_explore` 回核（下列均确认为当前定义行；行号请用文档库自带校验脚本实时获取，本文不写绝对行号）：
+本专题所有「符号+偏移」均在基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上用 MCP `codegraph_explore` 回核（下列均确认为当前定义行；行号请用文档库自带校验脚本实时获取，本文不写绝对行号）：
 
 | 锚点 | 文件 |
 |---|---|
@@ -604,6 +614,21 @@ proxyHandler.ServeHTTP(w, req)
 **两个必须保持的语义：**
 1. **anonymous 用 `NewFailOnError` 而非普通 `New`**——注释明说：认证链返回错误时要**返回错误**，不能把「坏 bearer token / 无效用户名密码」当成匿名放行。普通 `union.New` 会把错误吞成「未认证→尝试下一个」，这里必须区分「没凭据」和「凭据无效」。
 2. **token 类 provider 单独用 `tokenunion`**——`tokenAuth = tokenunion.New(tokenAuthenticators...)`、JWT 用 `tokenunion.NewFailOnError`。token 校验和请求级认证是两条不同的 union 链。
+
+**OIDC 取 JWKS 的限流闸门（`StructuredAuthenticationConfigurationJWKSMetrics` 开启时生效）：**
+
+OIDC authenticator 拉 issuer 的 JWKS 是一次**由 token 校验触发的出网请求**，所以它被单独套了一层限流，避免 issuer 不可用时 apiserver 把校验线程全堆在等 JWKS 上：
+
+| 环节 | 位置 | 行为 |
+|---|---|---|
+| 限流器构造 | `staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#rateLimitedRoundTripper+0`（定义行 :634） | `rate.NewLimiter(rate.Limit(0.1), 3)`——**6 次/分钟、突发 3 次**，注释原文「6 requests per minute with a burst of 3.」 |
+| 闸门判定 | `staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#(*rateLimitedRoundTripper).RoundTrip+1`（=第 641 行） | `if !tokenReservation.OK() || tokenReservation.Delay() > 0` ——**注意 `Delay() > 0` 也算拒绝**，不是「等一会儿再发」 |
+| 拒绝语义 | 同上，`+2`（=第 642-644 行） | 注释「a delayed reservation means that no token is available now」，`Cancel()` 退还配额并返回 `errors.New("client has issued too many requests")` |
+| 只限成功请求 | 同上，`+8` 起 | `Cancel()` 也挂在错误路径上，所以**限流只对真正拿到响应的请求扣配额**，失败的 JWKS 拉取不消耗额度 |
+
+**为什么 `Delay() > 0` 要当拒绝而不是排队：** `Reserve()` 在配额不足时不会返回失败，而是返回一个「未来某时刻才可用」的 reservation。若只判 `!OK()`，超限的请求会**各自阻塞到自己的预约时刻**——突发流量下 apiserver 的 goroutine 会被逐个挂起，等 JWKS 的线程数随 token 校验请求线性增长。改成「有延迟就立刻拒绝」，超限表现为快速失败（该 token 校验直接失败，请求回 401），线程不被占用。
+
+> 这条限流只在 `StructuredAuthenticationConfigurationJWKSMetrics` 特性门开启时装配：装配点在 `staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#New+189`（定义行 :288，=第 477 行 `clientWithJWKSRateLimiting := *client`），它属于 `New` 内异步初始化 `go func()` 的 `PollUntilContextCancel` 回调。门关闭时走的是同一闭包末尾的 `provider.Verifier(verifierConfig)` 原生路径，不装这层闸门——**同一份配置，开关一改，JWKS 的出网行为和超限表现都不同**。
 
 **与 RBAC 的分工**（本篇只讲这句）：SA token 解决「我是谁」（认证），RBAC 解决「我能干啥」（授权）。role 聚合与通配符匹配属授权侧细节，不在本篇展开。
 

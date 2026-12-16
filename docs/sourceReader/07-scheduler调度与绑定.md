@@ -4,7 +4,7 @@
 
 > **层级**：第四层——函数级源码解析。
 > **范围**：调度器构造与运行、调度周期（PreFilter/Filter/PostFilter/Score）、assume、绑定周期（Permit/PreBind/Bind）、队列交互。
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26），Go 1.27.4。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15），Go 1.27.5。
 > **记法**：源码锚点用「符号+偏移」；函数定义行 = +0，函数内动作偏移 = 相对定义行。类型用「类型名 文件:行号」。
 
 ## 1. 生产视角
@@ -53,7 +53,7 @@
 
 #### 函数：New
 
-**源码：** `New+0`
+**源码：** `pkg/scheduler/scheduler.go` · `New` `+0`
 **职责：** 装配 Scheduler：构造 Pod/PodGroup informer 的事件处理、队列、framework profiles、Cache、algorithm。
 **返回值：** `(*Scheduler, error)`。
 **关键动作：** 事件处理器（`eventhandlers.go`）把 Pod 的 add/update/delete 映射为队列操作（AddPod/UpdatePod/DeletePod）。
@@ -113,7 +113,7 @@ scheduleOnePod (+0)
 
 #### 函数：(*SchedulingAlgorithm).SchedulePod
 
-**源码：** `a.SchedulePod+0`
+**源码：** `pkg/scheduler/algorithm.go` · `a.SchedulePod` `+0`
 **职责：** 同步算法主体。
 **执行流程：**
 1. 快照无节点 → ErrNoNodesAvailable（+5 ～ +6）
@@ -227,8 +227,8 @@ PostFilter (pl.PostFilter+0)
 | 函数 | 位置 | 职责 |
 |---|---|---|
 | `PostFilter` | `pl.PostFilter+0` | 扩展点入口；递增 `PreemptionAttempts`（deferred resize 走 `ResizePreemptionAttempts`）；转调 `Evaluator.Preempt` |
-| `Evaluator.Preempt` | `ev.Preempt+0` | 编排 evaluate→actuate；成功返回带 NominatedNode 的 PostFilterResult |
-| `Evaluator.evaluate` | `ev.evaluate+0` | 0 取最新 preemptor → 1 资格 → 2 findCandidates → 3 extenders → 4 SelectCandidate |
+| `Evaluator.Preempt` | `pkg/scheduler/framework/preemption/preemption.go` · `ev.Preempt` `+0` | 编排 evaluate→actuate；成功返回带 NominatedNode 的 PostFilterResult |
+| `Evaluator.evaluate` | `pkg/scheduler/framework/preemption/preemption.go` · `ev.evaluate` `+0` | 0 取最新 preemptor → 1 资格 → 2 findCandidates → 3 extenders → 4 SelectCandidate |
 | `PodEligibleToPreemptOthers` | `pl.PodEligibleToPreemptOthers+0` | 抢占资格：优先级、是否已 nominated、preemptionPolicy |
 | `findCandidates` | `ev.findCandidates+0` | 只考虑 `NodesForStatusCode(Unschedulable)` 的节点；无候选则提前返回 |
 | `DryRunPreemption` | `ev.DryRunPreemption+0` | 并行对候选节点试算「驱逐哪些 Pod 能放下 preemptor」，产出 `PreemptionCandidate` |

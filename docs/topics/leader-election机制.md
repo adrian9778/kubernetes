@@ -2,7 +2,7 @@
 
 # Leader Election 专题
 
-> **代码基准**：`k8s.io/kubernetes`，adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。工作区 HEAD 是其后续文档提交，代码态一致（仅 `.codegraph/` 未跟踪）。
+> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。工作区 HEAD 是其后续文档提交，代码态一致（仅 `.codegraph/` 未跟踪）。
 > **范围**：client-go 的 leader election 机制——多个副本的组件（kube-controller-manager、kube-scheduler、cloud-controller-manager）如何通过竞争一个 lease 选出唯一 leader，以及 leader 失去 lease 后的行为（含 write gate 与 Recovery）。
 > **不覆盖**：具体控制器的业务逻辑（见篇 08/12-15）；etcd lease 的底层实现（本专题用 `Lease` API 对象）；APF 流控（见 P&F 专题）。
 > **主文件**：`staging/src/k8s.io/client-go/tools/leaderelection/leaderelection.go`（LeaderElector 主循环与抢占/续约）、`staging/src/k8s.io/client-go/tools/leaderelection/writegate.go`（写门 writeGate 与 ErrWriteGateClosed）、`staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/leaselock.go`（Lease 锁实现）、`staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/interface.go`（锁接口 `Interface` 与 `LeaderElectionRecord`）。
@@ -150,6 +150,46 @@ Lease 锁在 `staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/lea
 多锁在 `staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/multilock.go`：`MultiLock` `+0`（已 Deprecated）、`MultiLock.Get` `+0`、`MultiLock.Create` `+0`、`MultiLock.Update` `+0`。
 
 **注册点：** controller-manager/scheduler/CCM 在 `cmd/kube-controller-manager/app/controllermanager.go` · `leaderElectAndRun` `+0` 中构造 `resourcelock.ResourceLockConfig` → `resourcelock.NewFromKubeconfig` 得到锁 → 组装 `leaderelection.LeaderElectionConfig` → `RunOrDie(ctx, lec)`。
+
+**第二条注册点（Coordinated Leader Election，alpha）：** kube-apiserver 自己的 election controller 不走 `leaderElectAndRun`，而是走 `pkg/controlplane/controller/leaderelection` 包：`pkg/controlplane/apiserver/server.go` 的 `(completedConfig).New` 在 `CoordinatedLeaderElection` 特性门开启时注册 post-start hook，hook 内 `go leaderelection.RunWithLeaderElection(hookContext, LoopbackClientConfig, newRunnerFn, LeaderElectionTimers{...})`。`RunWithLeaderElection`（`pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#RunWithLeaderElection+0`，定义行 :54）自己建 client、自己等命名空间、然后才进 `wait.UntilWithContext` 反复调 `newRunnerFn` 拿到 `controller.Run` + `leasecandidateGC.Run` 并用 `RunOrDie` 跑起来。**注意这条路径用的是 apiserver 的 loopback 配置**（超时 `defaultNamespaceWaitRequestTimeout` = 5s），与 KCM 的 kubeconfig 锁 client 不是同一个。
+
+#### 2.1.1 CLE 启动前先等 `kube-system` 命名空间
+
+CLE 的锁对象（Lease）放在 `kube-system`，而 `kube-system` 由 KCM 的 system-namespaces 控制器创建——kube-apiserver 先起、KCM 后起，直接抢锁会拿到 `NotFound` 并在 leader election 的重试退避里越陷越深。所以 `RunWithLeaderElection` 在建完 client 后、进选主循环前，插了一段阻塞等待：
+
+```text
+RunWithLeaderElection (run_with_leaderelection.go#RunWithLeaderElection+0, :54)
+  ├── os.Hostname() → identity = hostname + "_" + uuid
+  ├── rest.CopyConfig + AddUserAgent(controllerName)；Timeout<=0 时置 5s
+  ├── corev1client.NewForConfig → coreClient
+  ├── waitForNamespace(ctx, coreClient.Namespaces(), metav1.NamespaceSystem)   ← +22 (:76)
+  │     └── wait.PollUntilContextCancel(ctx, 100ms, immediate=true)            (:134)
+  │           └── client.Get(ctx, "kube-system")                              (:138)
+  │                 ├── err == nil            → true，放行
+  │                 ├── IsNotFound            → 每 10s 打一条 "Still waiting for namespace before starting leader election"
+  │                 └── 其它 err               → 每 10s 打一条 "Failed to get namespace ... will retry"
+  └── wait.UntilWithContext → newRunnerFn() → leaderelection.RunOrDie(...)
+```
+
+四个设计点：
+
+1. **只对 `NotFound` 保持沉默**：namespace 还没建是**预期状态**，不是错误，所以走 `Info` 且限频（`namespaceWaitLogInterval` = 10s）；其它错误（403/超时）走 `Error` 同样限频，避免刷屏。
+2. **不消耗 leader election 的退避**：这段等待发生在 `RunOrDie` 之前，所以「命名空间没建好」不会计入 `tryAcquireOrRenew` 的失败次数。注释原文：「This avoids triggering leader election's retry backoff on startup if the system namespaces controller has not created it yet.」
+3. **100ms 轮询 + 5s 单次请求超时**：`namespaceWaitInterval` = `100 * time.Millisecond`（`pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#namespaceWaitInterval+0`（定义行 :36）），`defaultNamespaceWaitRequestTimeout` = `5 * time.Second`（`#defaultNamespaceWaitRequestTimeout+0`（定义行 :37））。若外部传入的 rest config 已有更小的 Timeout，则不覆盖。
+4. **ctx 取消即返回**：`waitForNamespace` 返回 err 时 `RunWithLeaderElection` 直接 `return`，不会起选主——apiserver 停机时不会卡在这。
+
+| 符号 | 文件与偏移 |
+|---|---|
+| `RunWithLeaderElection` | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#RunWithLeaderElection+0`（定义行 :54） |
+| `waitForNamespace` | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#waitForNamespace+0`（定义行 :130） |
+| 等待调用点 | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#RunWithLeaderElection+22`（=第 76 行） |
+| `namespaceWaitInterval` | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#namespaceWaitInterval+0`（定义行 :36） |
+| `defaultNamespaceWaitRequestTimeout` | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#defaultNamespaceWaitRequestTimeout+0`（定义行 :37） |
+| `namespaceWaitLogInterval` | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go#namespaceWaitLogInterval+0`（定义行 :38） |
+| apiserver 侧注册点 | `pkg/controlplane/apiserver/server.go#(completedConfig).New+71`（定义行 :93，=第 164 行 `go leaderelection.RunWithLeaderElection(...)`） |
+
+**影响面**：这段等待只影响 CLE（alpha，`CoordinatedLeaderElection` 门控）；KCM/scheduler/CCM 的传统选主路径完全不经过它。代价是 apiserver 在 `kube-system` 缺失时会**阻塞在选主之前**（日志每 10s 一条），而不是反复失败重试。
+
 
 ### 2.2 技术前置条件
 
@@ -343,7 +383,7 @@ MultiLock.Get(ctx)（+0）
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码回核**：本专题所有「符号+偏移」均在工作区基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上用 MCP `codegraph_explore` 回核（`Run`/`acquire`/`renew`/`renewWithRecovery`/`tryAcquireOrRenew`/`tryRecover`/`recoverLease`/`WriteGate`/`writeGate.open`/`writeGate.close`/`NewLeaderElector`/`Interface`/`LeaderElectionRecord`/`LeaseLock`/`MultiLock`），并用 `sr_tools.py` 的 `verify` 子命令校验引用档位。基准与 UPDATE-SPEC 记载的 `6bf0bfd51d7` 一致；工作区 HEAD 是其后继文档提交，代码态相同。
+- **代码回核**：本专题所有「符号+偏移」均在工作区基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上用 MCP `codegraph_explore` 回核（`Run`/`acquire`/`renew`/`renewWithRecovery`/`tryAcquireOrRenew`/`tryRecover`/`recoverLease`/`WriteGate`/`writeGate.open`/`writeGate.close`/`NewLeaderElector`/`Interface`/`LeaderElectionRecord`/`LeaseLock`/`MultiLock`），并用 `sr_tools.py` 的 `verify` 子命令校验引用档位。基准与 UPDATE-SPEC 记载的 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 一致；工作区 HEAD 是其后继文档提交，代码态相同。
 - **本次修正的语义漂移**：①锁接口名是 `Interface` 而非 `ResourceLock`（后者只是包名 `rl`）；②写门实现已拆到 `writegate.go`（`WriteGate()` 方法仍在 `leaderelection.go`）；③`MultiLock` 已 Deprecated 且 `resourcelock.new` 已拒绝 endpoints/configmaps 四类锁；④`Recovery` 与 `Coordinated` 互斥（构造期报错）。
 - **生产实测**：**未实测** `[待运行验证]`。lease 切换、写门拦截、Recovery 恢复均为代码推断，未在真实多副本集群观测 leader 切换。
 
@@ -379,7 +419,7 @@ tryCoordinatedRenew(ctx)
 3. **与 `tryAcquireOrRenew` 的分工**：`config.Coordinated` 为 false 走老路径 `tryAcquireOrRenew`（自己抢+续），为 true 走 `tryCoordinatedRenew`（只续，抢锁交给 apiserver controller）。两者互斥，由 `lec.Coordinated` 决定（`:101`、`:362`、`:394`）。
 - **`Recovery` 与 Coordinated 互斥**（`:197` 注释：Recovery is not supported together with Coordinated）。
 
-## ### 3.3 修改联动清单、源码索引与关联文档
+### 3.3 修改联动清单、源码索引与关联文档
 
 **改动这块前必查：**
 - 改 `tryAcquireOrRenew` → 同步 `acquire`/`renew`/`renewWithRecovery` 三处调用，以及 `tryRecover` 是否需要镜像改动（两者快/慢路径相似但语义不同）。
@@ -398,6 +438,7 @@ tryCoordinatedRenew(ctx)
 | `LeaderElector.WriteGate` / `RegisterPausable` / `LeaderElector`（struct） | 同上 |
 | `writeGate`（struct）/ `writeGate.open` / `writeGate.close` / `writeGate.wrapper` / `ErrWriteGateClosed` / `isSafeMethod` | `staging/src/k8s.io/client-go/tools/leaderelection/writegate.go` |
 | `LeaderElectionRecord` / `Interface` / `ResourceLockConfig` / `New` / `NewFromKubeconfig` / `new` | `staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/interface.go` |
+| `RunWithLeaderElection` / `waitForNamespace` / `namespaceWaitInterval` / `defaultNamespaceWaitRequestTimeout` / `namespaceWaitLogInterval`（apiserver CLE 专用入口） | `pkg/controlplane/controller/leaderelection/run_with_leaderelection.go` |
 | `LeaseLock` / `LeaseLock.Get` / `Create` / `Update` / `LeaseSpecToLeaderElectionRecord` / `LeaderElectionRecordToLeaseSpec` | `staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/leaselock.go` |
 | `MultiLock` / `MultiLock.Get`（Deprecated） | `staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/multilock.go` |
 

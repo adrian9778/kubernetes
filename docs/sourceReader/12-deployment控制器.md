@@ -4,7 +4,7 @@
 
 > **层级**：第四层——函数级源码解析。
 > **范围**：Deployment 如何管理 ReplicaSet 集合、滚动更新的先扩后缩、回滚、状态计算。
-> **基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4；工作区 HEAD 在其后者为纯文档提交，`.go` 零差异）。
+> **基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5；工作区 HEAD 在其后者为纯文档提交，`.go` 零差异）。
 > **记法**：源码锚点用「符号+偏移」，函数定义行 = `+0`；类型/非函数锚点用「文件:行号」。
 
 ## 0. 生产视角（Deployment 对外行为、可见结果）
@@ -37,7 +37,7 @@ Deployment 是用户面向 `apps/v1` 声明的工作负载抽象：期望副本�
 |---|---|---|
 | `DeploymentController` | `DeploymentController+0` | 持有 `rsControl`、`client`、`dLister`/`rsLister`/`podLister`、`podIndexer`、三个 `Synced`（+ 可选的 `workloadLister`/`workloadListerSynced`）、`syncHandler`、`enqueueDeployment`、`queue` |
 | `RSControlInterface` | `RSControlInterface+0` | 认领/释放 RS 的抽象：`PatchReplicaSet`（当前仅此一方法） |
-| `RealRSControl` | `RealRSControl+0` | `RSControlInterface` 默认实现：`PatchReplicaSet`（:453，经 `StrategicMergePatchType` 打补丁） |
+| `RealRSControl` | `RealRSControl+0` | `RSControlInterface` 默认实现：`PatchReplicaSet`（`pkg/controller/controller_utils.go#RealRSControl.PatchReplicaSet+0`（定义行 :453），经 `StrategicMergePatchType` 打补丁） |
 | （RS 侧类型见 08 篇） | — | — |
 
 `DeploymentController` 关键字段：
@@ -72,8 +72,8 @@ Deployment 是用户面向 `apps/v1` 声明的工作负载抽象：期望副本�
 **源码：** `deployment_controller.go:Run+0` / `worker+0` / `processNextWorkItem+0`
 **执行流程：**
 - `Run`：启动事件管道（`StartStructuredLogging` / `StartRecordingToSink`）→ 组装 `syncs`（d/rs/pod Synced，`workloadListerSynced != nil` 时追加）→ `WaitForNamedCacheSyncWithContext` → 按 `workers` 数 `wg.Go(wait.UntilWithContext(dc.worker, time.Second))`。
-- `worker`（:503）：循环调用 `processNextWorkItem`。
-- `processNextWorkItem`（:508）：`queue.Get` → `syncHandler` → 成功后 `queue.Forget`；失败走 `handleErr`（:521）。
+- `worker`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).worker+0`（定义行 :503））：循环调用 `processNextWorkItem`。
+- `processNextWorkItem`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).processNextWorkItem+0`（定义行 :508））：`queue.Get` → `syncHandler` → 成功后 `queue.Forget`；失败走 `handleErr`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).handleErr+0`（定义行 :521））。
 - `handleErr`：`err == nil` 或命名空间终止 → `Forget`；否则 `NumRequeues < maxRetries`（=15，deployment_controller.go:63）→ `AddRateLimited`；超限记日志后 `Forget` 丢弃。
 
 ### 函数：enqueue / enqueueRateLimited / enqueueAfter
@@ -84,9 +84,9 @@ Deployment 是用户面向 `apps/v1` 声明的工作负载抽象：期望副本�
 ### 函数：informer handler
 
 **源码：** `deployment_controller.go`
-- Deployment：`addDeployment`（:223）/ `updateDeployment`（:229）/ `deleteDeployment`（:236，tombstone 兜底）——直接入队。
-- RS：`addReplicaSet`（:255，`DeletionTimestamp` 非空时转 `deleteReplicaSet`；有 ControllerRef 则反查，否则按孤儿匹配）/ `updateReplicaSet`（:311，ResourceVersion 相同直接返回；ControllerRef 变化时反查新旧两侧）/ `deleteReplicaSet`（:358，tombstone 兜底）。
-- Pod：只注册 `deletePod`（:392），沿 Pod→RS→Deployment 反查（`getDeploymentForPod`，:453）；仅当所属 Deployment 是 Recreate 策略时入队（:416-418）。
+- Deployment：`addDeployment`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).addDeployment+0`（定义行 :223））/ `updateDeployment`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).updateDeployment+0`（定义行 :229））/ `deleteDeployment`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).deleteDeployment+0`（定义行 :236），tombstone 兜底）——直接入队。
+- RS：`addReplicaSet`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).addReplicaSet+0`（定义行 :255），`DeletionTimestamp` 非空时转 `deleteReplicaSet`；有 ControllerRef 则反查，否则按孤儿匹配）/ `updateReplicaSet`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).updateReplicaSet+0`（定义行 :311），ResourceVersion 相同直接返回；ControllerRef 变化时反查新旧两侧）/ `deleteReplicaSet`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).deleteReplicaSet+0`（定义行 :358），tombstone 兜底）。
+- Pod：只注册 `deletePod`（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).deletePod+0`（定义行 :392）），沿 Pod→RS→Deployment 反查（`getDeploymentForPod`，`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).getDeploymentForPod+0`（定义行 :453））；仅当所属 Deployment 是 Recreate 策略时入队（`pkg/controller/deployment/deployment_controller.go#(*DeploymentController).deletePod+24`～`+26`（=第 416-418 行））。
 - Workload（特性开启时）：`enqueueDeploymentForWorkload`（`dc.enqueueDeploymentForWorkload+0`），沿 Workload→Deployment 反查入队。
 
 ## 4. sync 主流程函数级
@@ -121,14 +121,14 @@ syncDeployment (+0)
 ### 函数：rollback / getRollbackTo
 
 **源码：** `rollback.go:rollback+0` / `getRollbackTo+0`
-**职责：** `rollback` 按 annotation 中的 rollback revision（`getRollbackTo`，`apps.DeprecatedRollbackTo`，:124）找到目标旧 RS；revision 为 0 时回退到 `LastRevision`；找到后用 `rollbackToTemplate`（:76）把目标 RS 的 PodTemplate 拷回 Deployment，随后清除 `rollbackTo` 并走正常 rollout 路径。
+**职责：** `rollback` 按 annotation 中的 rollback revision（`getRollbackTo`，`apps.DeprecatedRollbackTo`，:124）找到目标旧 RS；revision 为 0 时回退到 `LastRevision`；找到后用 `rollbackToTemplate`（`pkg/controller/deployment/rollback.go#(*DeploymentController).rollbackToTemplate+0`（定义行 :76））把目标 RS 的 PodTemplate 拷回 Deployment，随后清除 `rollbackTo` 并走正常 rollout 路径。
 
 ## 5. RS 管理函数级
 
 ### 函数：getAllReplicaSetsAndSyncRevision / getNewReplicaSet
 
 **源码：** `sync.go:getAllReplicaSetsAndSyncRevision+0` / `getNewReplicaSet+0`
-**职责：** `getAllReplicaSetsAndSyncRevision`（:126）枚举全部 RS，`FindOldReplicaSets` 分出旧 RS 集合，随后调 `getNewReplicaSet` 同步 revision。`getNewReplicaSet`（:148）先查后建：
+**职责：** `getAllReplicaSetsAndSyncRevision`（`pkg/controller/deployment/sync.go#(*DeploymentController).getAllReplicaSetsAndSyncRevision+0`（定义行 :126））枚举全部 RS，`FindOldReplicaSets` 分出旧 RS 集合，随后调 `getNewReplicaSet` 同步 revision。`getNewReplicaSet`（`pkg/controller/deployment/sync.go#(*DeploymentController).getNewReplicaSet+0`（定义行 :148））先查后建：
 
 1. `FindNewReplicaSet` 找到新 RS；不存在且 `createIfNotExisted=false` 返回 nil。
 2. 已存在：同步注解（`SetNewReplicaSetAnnotations`）、`MinReadySeconds`、把 revision 写回 Deployment（+13 ～ +43）。
@@ -139,8 +139,8 @@ syncDeployment (+0)
 ### 函数：FindNewReplicaSet / FindOldReplicaSets
 
 **源码：** `util/deployment_util.go:FindNewReplicaSet+0` / `FindOldReplicaSets+0`
-**职责：** 按 `pod-template-hash` 区分新 RS（template 完全一致，`EqualIgnoreHash` 去掉 hash label 后深比较）与旧 RS 集合；`FindOldReplicaSets`（:646）内部先调 `FindNewReplicaSet`，返回两个集合：`requiredRSs`（`Spec.Replicas != 0`）与 `allRSs`（含 0 副本旧 RS）。
-**相关：** `FindActiveOrLatest`（:359，无活跃 RS 时取最新一个）、`MaxRevision`（:187，取全部 RS 最大 revision）、`LastRevision`（:201，取第二大 revision）。
+**职责：** 按 `pod-template-hash` 区分新 RS（template 完全一致，`EqualIgnoreHash` 去掉 hash label 后深比较）与旧 RS 集合；`FindOldReplicaSets`（`pkg/controller/deployment/util/deployment_util.go#FindOldReplicaSets+0`（定义行 :646））内部先调 `FindNewReplicaSet`，返回两个集合：`requiredRSs`（`Spec.Replicas != 0`）与 `allRSs`（含 0 副本旧 RS）。
+**相关：** `FindActiveOrLatest`（`pkg/controller/deployment/util/deployment_util.go#FindActiveOrLatest+0`（定义行 :359），无活跃 RS 时取最新一个）、`MaxRevision`（`pkg/controller/deployment/util/deployment_util.go#MaxRevision+0`（定义行 :187），取全部 RS 最大 revision）、`LastRevision`（`pkg/controller/deployment/util/deployment_util.go#LastRevision+0`（定义行 :201），取第二大 revision）。
 
 ### 函数：NewRSNewReplicas
 
@@ -155,7 +155,7 @@ syncDeployment (+0)
 ### 边界函数：MaxUnavailable / MaxSurge / MinAvailable
 
 **源码：** `util/deployment_util.go:MaxUnavailable+0` / `MaxSurge+0` / `MinAvailable+0`
-**职责：** `MaxUnavailable`（:449）与 `MaxSurge`（:470）经 `ResolveFenceposts` 解析 IntOrString（百分比按期望副本数取整，边界值最小保证 1）；`MinAvailable`（:462）= `replicas - MaxUnavailable`。非 RollingUpdate 或 `replicas == 0` 时返回 0。
+**职责：** `MaxUnavailable`（`pkg/controller/deployment/util/deployment_util.go#MaxUnavailable+0`（定义行 :449））与 `MaxSurge`（`pkg/controller/deployment/util/deployment_util.go#MaxSurge+0`（定义行 :470））经 `ResolveFenceposts` 解析 IntOrString（百分比按期望副本数取整，边界值最小保证 1）；`MinAvailable`（`pkg/controller/deployment/util/deployment_util.go#MinAvailable+0`（定义行 :462））= `replicas - MaxUnavailable`。非 RollingUpdate 或 `replicas == 0` 时返回 0。
 
 ## 6. 滚动更新函数级
 
@@ -200,11 +200,11 @@ maxScaledDown = allPodsCount - minAvailable - newRSUnavailablePodCount
 ### 函数：cleanupUnhealthyReplicas / scaleDownOldReplicaSetsForRollingUpdate
 
 **源码：** `rolling.go:cleanupUnhealthyReplicas+0` / `scaleDownOldReplicaSetsForRollingUpdate+0`
-**职责：** `cleanupUnhealthyReplicas`（:149）按创建时间序，把不健康副本（`Spec.Replicas > AvailableReplicas`）优先缩掉，直至 `maxCleanupCount` 用尽。`scaleDownOldReplicaSetsForRollingUpdate`（:187）按 `availablePodCount > minAvailable` 的剩余预算，在旧 RS 间按创建时间序逐个缩小。
+**职责：** `cleanupUnhealthyReplicas`（`pkg/controller/deployment/rolling.go#(*DeploymentController).cleanupUnhealthyReplicas+0`（定义行 :149））按创建时间序，把不健康副本（`Spec.Replicas > AvailableReplicas`）优先缩掉，直至 `maxCleanupCount` 用尽。`scaleDownOldReplicaSetsForRollingUpdate`（`pkg/controller/deployment/rolling.go#(*DeploymentController).scaleDownOldReplicaSetsForRollingUpdate+0`（定义行 :187））按 `availablePodCount > minAvailable` 的剩余预算，在旧 RS 间按创建时间序逐个缩小。
 
 #### maxScaledDown 公式与两个官方推演
 
-**源码：** `rolling.go:reconcileOldReplicaSets+0`（:80），缩容判定 +41 ～ +43；注释 +12 ～ +40 给出两个完整推演。
+**源码：** `pkg/controller/deployment/rolling.go#(*DeploymentController).reconcileOldReplicaSets+0`（定义行 :80），缩容判定 +41 ～ +43；注释 +12 ～ +40 给出两个完整推演。
 
 **公式：**
 ```text
@@ -229,8 +229,8 @@ maxScaledDown            = allPodsCount - minAvailable - newRSUnavailablePodCoun
 - 此时 newRSUnavailablePodCount=0 → 旧 RS 可缩 `13-8-0=5` 个，从而给新 RS 腾出扩到 5 的空间。
 
 **两个内部步骤的分工：**
-- `cleanupUnhealthyReplicas`（:149）：按创建时间序，优先缩掉 `Spec.Replicas > AvailableReplicas` 的不健康副本，至 `maxCleanupCount` 用尽——**先清理已经不健康的，不增加额外不可用**。
-- `scaleDownOldReplicaSetsForRollingUpdate`（:187）：在 `availablePodCount > minAvailable` 的剩余预算内，按创建时间序在旧 RS 间逐个缩小——**只缩仍健康的、且缩完不会跌破 minAvailable 的**。
+- `cleanupUnhealthyReplicas`（`pkg/controller/deployment/rolling.go#(*DeploymentController).cleanupUnhealthyReplicas+0`（定义行 :149））：按创建时间序，优先缩掉 `Spec.Replicas > AvailableReplicas` 的不健康副本，至 `maxCleanupCount` 用尽——**先清理已经不健康的，不增加额外不可用**。
+- `scaleDownOldReplicaSetsForRollingUpdate`（`pkg/controller/deployment/rolling.go#(*DeploymentController).scaleDownOldReplicaSetsForRollingUpdate+0`（定义行 :187））：在 `availablePodCount > minAvailable` 的剩余预算内，按创建时间序在旧 RS 间逐个缩小——**只缩仍健康的、且缩完不会跌破 minAvailable 的**。
 
 **设计要点（源码可证）：**
 1. **不可用预算统一核算**：maxScaledDown 把新旧 RS 的不可用 Pod 一并计入，使「先扩后缩」在任何失败场景下都不会同时增加不可用。
@@ -245,20 +245,20 @@ maxScaledDown            = allPodsCount - minAvailable - newRSUnavailablePodCoun
 **职责：** 先把旧 RS 全部缩到 0 并等待 Pod 删除完成（`oldPodsRunning`，:88），再把新 RS 扩到期望数；期间 Deployment 不对外提供服务。
 **执行流程：**
 1. `getAllReplicaSetsAndSyncRevision(ctx, d, rsList, createIfNotExisted=false)`（+2）——避免先扩后缩。
-2. `scaleDownOldReplicaSetsForRecreate`（:67）缩旧；有错、已缩、或旧 Pod 仍在运行 → `syncRolloutStatusAfter` 返回（+10 ～ +14）。
+2. `scaleDownOldReplicaSetsForRecreate`（`pkg/controller/deployment/recreate.go#(*DeploymentController).scaleDownOldReplicaSetsForRecreate+0`（定义行 :67））缩旧；有错、已缩、或旧 Pod 仍在运行 → `syncRolloutStatusAfter` 返回（+10 ～ +14）。
 3. `newRS == nil` 时 `getAllReplicaSetsAndSyncRevision(ctx, d, rsList, true)` 创建新 RS（+16 ～ +22）。
-4. `scaleUpNewReplicaSetForRecreate`（:118）扩新；完成后 `cleanupDeployment`（+26 ～ +30）。
+4. `scaleUpNewReplicaSetForRecreate`（`pkg/controller/deployment/recreate.go#(*DeploymentController).scaleUpNewReplicaSetForRecreate+0`（定义行 :118））扩新；完成后 `cleanupDeployment`（+26 ～ +30）。
 5. `syncRolloutStatusAfter`（+34）。
 
 ### 函数：calculateStatus / syncDeploymentStatus
 
 **源码：** `sync.go:calculateStatus+0` / `syncDeploymentStatus+0`
-**职责：** `calculateStatus`（:506）汇总 `Replicas`/`UpdatedReplicas`/`ReadyReplicas`/`AvailableReplicas`/`UnavailableReplicas`（`GetActualReplicaCountForReplicaSets` 系列，负数归零）；`DeploymentReplicaSetTerminatingReplicas` 特性开启时补 `TerminatingReplicas`（+20 ～ +22，`calculateStatus+20~+22`）；据 `availableReplicas >= replicas - MaxUnavailable` 判定 `Available` condition（+30 ～ +36）。`syncDeploymentStatus`（:492）deep-equal 后 `UpdateStatus`。
+**职责：** `calculateStatus`（`pkg/controller/deployment/sync.go#calculateStatus+0`（定义行 :506））汇总 `Replicas`/`UpdatedReplicas`/`ReadyReplicas`/`AvailableReplicas`/`UnavailableReplicas`（`GetActualReplicaCountForReplicaSets` 系列，负数归零）；`DeploymentReplicaSetTerminatingReplicas` 特性开启时补 `TerminatingReplicas`（+20 ～ +22，`pkg/controller/deployment/sync.go#calculateStatus+20`（定义行 :506）～ `+22`））；据 `availableReplicas >= replicas - MaxUnavailable` 判定 `Available` condition（+30 ～ +36）。`syncDeploymentStatus`（`pkg/controller/deployment/sync.go#syncDeploymentStatus+0`（定义行 :492））deep-equal 后 `UpdateStatus`。
 
 ### 函数：syncRolloutStatusAfter / syncRolloutStatus / requeueStuckDeployment
 
 **源码：** `progress.go:syncRolloutStatusAfter+0` / `syncRolloutStatus+0` / `requeueStuckDeployment+0`
-**职责：** `syncRolloutStatusAfter`（:34）是新增包装：先调 `syncRolloutStatus`（:49），再合并 reconcile 错误与状态错误（`utilerrors.NewAggregate`）。`syncRolloutStatus` 维护滚动场景的 `Progressing` condition（无 `progressDeadlineSeconds` 时移除；完成 → `NewRSAvailable`；有进展 → `ReplicaSetUpdated`；超时 → `TimedOut`）；`getReplicaFailures` 把 RS 的 `ReplicaFailure` 条件提升到 Deployment。`requeueStuckDeployment`（:173）按 `progressDeadlineSeconds` 对停滞的 rollout 报 `TimedOut`，并安排下次检查时间（`LastUpdateTime + progressDeadline - now`，留 1s 防时钟偏移）。
+**职责：** `syncRolloutStatusAfter`（`pkg/controller/deployment/progress.go#(*DeploymentController).syncRolloutStatusAfter+0`（定义行 :34））是新增包装：先调 `syncRolloutStatus`（`pkg/controller/deployment/progress.go#(*DeploymentController).syncRolloutStatus+0`（定义行 :49）），再合并 reconcile 错误与状态错误（`utilerrors.NewAggregate`）。`syncRolloutStatus` 维护滚动场景的 `Progressing` condition（无 `progressDeadlineSeconds` 时移除；完成 → `NewRSAvailable`；有进展 → `ReplicaSetUpdated`；超时 → `TimedOut`）；`getReplicaFailures` 把 RS 的 `ReplicaFailure` 条件提升到 Deployment。`requeueStuckDeployment`（`pkg/controller/deployment/progress.go#(*DeploymentController).requeueStuckDeployment+0`（定义行 :173））按 `progressDeadlineSeconds` 对停滞的 rollout 报 `TimedOut`，并安排下次检查时间（`LastUpdateTime + progressDeadline - now`，留 1s 防时钟偏移）。
 
 ## 8. 调用关系总览
 
@@ -300,14 +300,14 @@ ReadyReplicas       = Σ 所有 RS 的 ReadyReplicaCount
 **Progressing condition 三分支（`syncRolloutStatus+0`）：**
 | 分支 | 判定（`util` 函数） | Progressing condition | reason |
 |---|---|---|---|
-| 完成 | `DeploymentComplete`（util:744，`Replicas==UpdatedReplicas` 且已 Available） | True | `NewReplicaSetAvailable`（:83） |
-| 进行中 | `DeploymentProgressing`（util:755，新 RS 副本数有变化） | True | `ReplicaSetUpdated`（:73） |
-| 超时 | `DeploymentTimedOut`（util:774，超过 `progressDeadlineSeconds`） | **False** | `ProgressDeadlineExceeded`（:86） |
+| 完成 | `DeploymentComplete`（`pkg/controller/deployment/util/deployment_util.go#DeploymentComplete+0`（定义行 :744），`Replicas==UpdatedReplicas` 且已 Available） | True | `NewReplicaSetAvailable`（`pkg/controller/deployment/util/deployment_util.go#NewRSAvailableReason+0`（定义行 :83）） |
+| 进行中 | `DeploymentProgressing`（`pkg/controller/deployment/util/deployment_util.go#DeploymentProgressing+0`（定义行 :755），新 RS 副本数有变化） | True | `ReplicaSetUpdated`（`pkg/controller/deployment/util/deployment_util.go#ReplicaSetUpdatedReason+0`（定义行 :73）） |
+| 超时 | `DeploymentTimedOut`（`pkg/controller/deployment/util/deployment_util.go#DeploymentTimedOut+0`（定义行 :774），超过 `progressDeadlineSeconds`） | **False** | `ProgressDeadlineExceeded`（`pkg/controller/deployment/util/deployment_util.go#TimedOutReason+0`（定义行 :86）） |
 
 **condition 迁移的精妙处（`syncRolloutStatus+27` ～ 起的注释）：**
 - **仅 Progressing 是特例**：其它 condition 若新 reason 与旧 reason 相同则不更新；但 Progressing 要在「有进展」时**更新 lastUpdateTime、保留 lastTransitionTime**——即"仍在推进，别重置计时"。这正是 `progressDeadlineSeconds` 超时判定的计时基准。
-- **无 progressDeadlineSeconds** → 直接移除 Progressing condition（:52 ～ :54），不做进度估算。
-- **已完成（isCompleteDeployment）** → 不再估算进度（:58 ～ :62）。
+- **无 progressDeadlineSeconds** → 直接移除 Progressing condition（`pkg/controller/deployment/progress.go#(*DeploymentController).syncRolloutStatus+3`（定义行 :49）～ `+5`）），不做进度估算。
+- **已完成（isCompleteDeployment）** → 不再估算进度（`pkg/controller/deployment/progress.go#(*DeploymentController).syncRolloutStatus+9`（定义行 :49）～ `+13`））。
 
 **一次滚动更新的 condition 时间线：**
 
@@ -335,10 +335,17 @@ ReadyReplicas       = Σ 所有 RS 的 ReadyReplicaCount
 
 ## 10. 验证与基准
 
-- **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。工作区 HEAD 在其后者为纯文档提交，`.go` 零差异，故本文锚点即基线代码事实。
+- **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。工作区 HEAD 在其后者为纯文档提交，`.go` 零差异，故本文锚点即基线代码事实。
 - **证据索引**：`docs/sourceReader/.progress/evidence/12.md`，生成于 2026-11-18 21:10+08:00，与本文档锚点逐项一致。
 - **本次修正**：① 弃用裸行号，全部改「符号+偏移」（函数定义行 = +0）；② 补写 `reconcileRollingReplicaSets`（`reconcileRollingReplicaSets+0`）与 `syncRolloutStatusAfter`（`syncRolloutStatusAfter+0`）两处重构；③ `syncDeployment` 补 `SelectingAll` 检查（+26 ～ +34）与 workload 检查（+48 ～ +52）；④ `reconcileOldReplicaSets` 的 `maxScaledDown` 公式改为相对偏移 +41 ～ +43；⑤ `RealRSControl` 位置改为 `RealRSControl+0`，接口方法更新为 `PatchReplicaSet`（旧文误记为 Create/Update）。
 - **未确认项**：无。所有锚点均已按当前源码逐一核对。
-- **基准漂移复核（88939239381 → 6bf0bfd51d7，2026-11-26）**：Deployment 控制器包（`deployment_controller.go`、`sync.go`、`rolling.go`、`recreate.go`、`rollback.go`、`progress.go`、`util/deployment_util.go`）在该区间**零语义变化**，本文锚点无需改写，仅更新基准与文末核对说明。codegraph 抽查锚点，def 行以 codegraph 为准，与本文所记符号及偏移一致：`DeploymentController+0`(deployment_controller.go)、`syncDeployment+0`(deployment_controller.go)、`sync+0`(sync.go)、`rolloutRolling+0`(rolling.go)、`reconcileRollingReplicaSets+0`(rolling.go)、`reconcileNewReplicaSet+0`(rolling.go)、`reconcileOldReplicaSets+0`(rolling.go)、`cleanupUnhealthyReplicas+0`(rolling.go)、`scaleDownOldReplicaSetsForRollingUpdate+0`(rolling.go)、`rolloutRecreate+0`(recreate.go)、`oldPodsRunning+0`(recreate.go)、`scaleUpNewReplicaSetForRecreate+0`(recreate.go)、`syncRolloutStatusAfter+0`(progress.go)、`syncRolloutStatus+0`(progress.go)、`requeueStuckDeployment+0`(progress.go)、`syncDeploymentStatus+0`(sync.go)、`FindOldReplicaSets+0`(util)、`MaxSurge+0`(util)、`getRollbackTo+0`(rollback.go)。
+- **基准漂移复核（88939239381 → `b58559745824becd5d88c9aeda9a45c8e4b9d674`，2026-12-15）**：Deployment 控制器包（`deployment_controller.go`、`sync.go`、`rolling.go`、`recreate.go`、`rollback.go`、`progress.go`、`util/deployment_util.go`）在该区间**零语义变化**，本文锚点无需改写，仅更新基准与文末核对说明。锚点抽查（def 行以当前工作区为准，与本文所记符号及偏移一致）：
+  - `pkg/controller/deployment/deployment_controller.go`：`DeploymentController+0`、`syncDeployment+0`
+  - `pkg/controller/deployment/sync.go`：`sync+0`、`syncDeploymentStatus+0`
+  - `pkg/controller/deployment/rolling.go`：`rolloutRolling+0`、`reconcileRollingReplicaSets+0`、`reconcileNewReplicaSet+0`、`reconcileOldReplicaSets+0`、`cleanupUnhealthyReplicas+0`、`scaleDownOldReplicaSetsForRollingUpdate+0`
+  - `pkg/controller/deployment/recreate.go`：`rolloutRecreate+0`、`oldPodsRunning+0`、`scaleUpNewReplicaSetForRecreate+0`
+  - `pkg/controller/deployment/progress.go`：`syncRolloutStatusAfter+0`、`syncRolloutStatus+0`、`requeueStuckDeployment+0`
+  - `pkg/controller/deployment/rollback.go`：`getRollbackTo+0`
+  - `pkg/controller/deployment/util/deployment_util.go`：`FindOldReplicaSets+0`、`MaxSurge+0`
 
 [上一篇](11-informer与workqueue机制.md) · [总目录](README.md) · [下一篇](13-job与cronjob控制器.md)

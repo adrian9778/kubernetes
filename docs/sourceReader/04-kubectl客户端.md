@@ -3,7 +3,7 @@
 # kubectl 客户端
 > **层级**：第四层——函数级源码解析。
 > **范围**：进程启动、命令树装配、run 命令执行、REST 请求的最终发出。
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4；工作区 HEAD 为其后继文档提交，`cmd/`、`staging/`、`pkg/` 代码态一致。本机实测 `go version` 报 `go1.27.1`，与 `.go-version` 声明存在小版本差）。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5；工作区 HEAD 为其后继文档提交，`cmd/`、`staging/`、`pkg/` 代码态一致。本机实测 `go version` 报 `go1.27.1`，与 `.go-version` 声明存在小版本差）。
 > **锚点记法**：`文件路径` · `<符号名>` `+0`（符号名不带 `func`/`type` 前缀、不带 receiver；`+0` = 符号定义行，`+N` = 符号体内第 N 行）。文件级声明（如空导入）不挂函数偏移，只给文件路径。
 
 ## 0. 生产视角
@@ -232,7 +232,7 @@ ClientConfig()
 ├── 1. getAuthInfo → AuthInfo（用户凭据：token/cert/client-key/exec/oidc）
 ├── 2. getContext → Context（当前上下文：cluster + user + namespace）
 ├── 3. getCluster → Cluster（集群：server、CA、insecure）
-├── 4. ConfirmUsable（:432）校验三者齐备
+├── 4. ConfirmUsable（`staging/src/k8s.io/client-go/tools/clientcmd/client_config.go#(*DirectClientConfig).ConfirmUsable+0`，定义行 :432）校验三者齐备
 └── 5. 构造 restclient.Config{Host, TLS, BearerToken, ...}
 ```
 
@@ -287,12 +287,13 @@ NewCmdRun 的 Run 回调
 - **Factory 接口**隔离命令与具体 client 构造，便于 fake 与测试。
 - **`Helper.createResource` 用链式 builder 拼装请求**，资源映射（GVK→resource/version）集中在 `createGeneratedObject`，命令本身不拼 URL，REST 细节封装在 cli-runtime。
 - **`modify` 标志**区分「创建全新对象」与「基于现有对象改写再创建」两种语义：新建对象无 ResourceVersion，`modify=false` 直接 POST；改写对象需先清空 ResourceVersion 避免 server 版本冲突。
+- **`kubectl proxy` 的 header 值数量上限与 apiserver 对齐**：`staging/src/k8s.io/kubectl/pkg/proxy/proxy_server.go#(*Server).ServeOnListener+0`（定义行 :251）构造 `http.Server` 时显式设 `MaxHeaderValueCount: 16384`，注释说明「Same limit as kube-apiserver, which gets Impersonate-Group headers one line per group」。**原因**：`Impersonate-Group` 是按组逐行发送的，一个用户属于大量组时该 header 的**值个数**会很多；Go 默认上限比 apiserver 低，proxy 作为中间转发层若先撞上默认值，会把 apiserver 能接受的请求挡在门外——所以两端必须取同一数值，否则表现为「直连 apiserver 能过、走 kubectl proxy 就 431」。
 
 ## 6. 验证
-- 代码基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）；所有「符号+偏移」在该基准上用 MCP `codegraph_explore` 回核，并用 `sr_tools` 的 `verify` 子命令校验引用档位，偏移 = 目标行 − 符号定义行。
-- **本次（基准由 `8893923938` 前移到 `6bf0bfd51d7`）修正的失效锚点**（源码为准）：
+- 代码基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）；所有「符号+偏移」在该基准上用 MCP `codegraph_explore` 回核，并用 `sr_tools` 的 `verify` 子命令校验引用档位，偏移 = 目标行 − 符号定义行。
+- **本次（基准由 `8893923938` 前移到 `b58559745824becd5d88c9aeda9a45c8e4b9d674`）修正的失效锚点**（源码为准）：
   - `--image`/`--restart`/`--field-manager` 三个 flag 的注册点归属 `addRunFlags`（不在 `NewCmdRun` 体内）：`--image` 为 `addRunFlags+3`（`StringVar`）与 `+4`（`MarkFlagRequired`）；`--restart` 为 `addRunFlags+14`；`--field-manager` 经 `addRunFlags+20` 调 `helpers.go` · `AddFieldManagerFlagVar+1`。旧记 `NewCmdRun+33/+34/+44/+50` 误把 `addRunFlags` 体当 `NewCmdRun` 体，已弃用。
-  - client-dry-run 分支：调用点为 `createGeneratedObject+44`（`meta.Accessor`）、`+45`（`SetNamespace`）。旧记 `meta.Accessor+44`/`+45` 偏移越界，已弃用。
+  - client-dry-run 分支：调用点为 `createGeneratedObject+44`（`meta.Accessor`）、`+45`（`SetNamespace`）。旧记「meta.Accessor +44 / +45」偏移越界，已弃用（原文如此，非有效锚点）。
   - 认证插件空导入改为文件级定位（只给 `cmd/kubectl/kubectl.go` 路径，不挂函数偏移）；`factory_client_access.go` 四个入口改为 `路径` · `factoryImpl.方法` `+N` 全路径记法，去掉绝对行号。
 - **保留的复核结论**（调用点一律锚到调用方函数体，偏移 = 调用行 − 调用方定义行）：
   - `cmd/kubectl/kubectl.go`：`main+7`（GlogSetter）、`main+8`（NewDefaultKubectlCommand）、`main+9`（RunNoErrOutput）、`main+11`（CheckErr）。

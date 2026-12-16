@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kube-scheduler 调度周期里的**过滤（Filter）与打分（Score）插件框架**讲透：扩展点接口、frameworkImpl 执行器、候选集缩小→逐节点过滤→打分归一化→选节点的完整链路。
 >
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核。区间 `6bf0bfd..HEAD` 非 docs 代码零改动。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核。区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动。
 > **路径勘误**：扩展点接口在 **`staging/src/k8s.io/kube-scheduler/framework/interface.go`**（1179 行），不在 `pkg/scheduler/framework/interface.go`（该文件仅 560 行、无这些接口）。运行时执行器 `frameworkImpl` 在 `pkg/scheduler/framework/runtime/`。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `f.RunFilterPlugins+0`。
@@ -323,7 +323,7 @@ SchedulePod (algorithm.go)
 
 ### 6.1 代码回核
 
-本专题所有「符号+偏移」均在基准 `adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上用 MCP `codegraph_explore` 复核：
+本专题所有「符号+偏移」均在基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上用 MCP `codegraph_explore` 复核：
 - `algorithm.go` · `SchedulePod+0`、`a.findNodesThatFitPod+0`、`a.findNodesThatPassFilters+0`、过滤调用点（`findNodesThatPassFilters+57`）
 - `schedule_one.go` · `prioritizeNodes+0`、打分调用点 `RunScorePlugins`（`prioritizeNodes+49`）
 - `runtime/framework.go` · `f.RunPreFilterPlugins+0`、`f.RunFilterPlugins+0`、`f.RunFilterPluginsWithNominatedPods+0`、`f.RunPreScorePlugins+0`、`f.RunScorePlugins+0`

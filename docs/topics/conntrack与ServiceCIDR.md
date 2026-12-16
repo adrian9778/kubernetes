@@ -2,7 +2,7 @@
 
 # conntrack 与 ServiceCIDR
 
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.4。全部「符号+偏移」在当前工作区复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5。全部「符号+偏移」在当前工作区复核。
 > **范围**：覆盖 kube-proxy 的 **conntrack 陈旧项清理**（`pkg/proxy/conntrack/`）、**ServiceCIDR 事件链**（节点侧 `pkg/proxy/config/` + 控制面 `pkg/controller/servicecidrs/`）、**conntrack sysctl 调整**（`sysctls.go`）。**不覆盖**规则生成（见 [kube-proxy规则生成](kube-proxy规则生成.md)）、kube-proxy 全貌（见 [16-kube-proxy网络代理](../sourceReader/16-kube-proxy网络代理.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取。
 > **本篇勘误（最重要）**：旧版把 conntrack 清理描述成「endpoint 变化后删陈旧项」而**未提协议限制**。当前代码里这套清理**只处理 UDP**：service 侧跳过非 UDP（`cleanup.go` `CleanStaleEntries+41`），entry 侧再跳过非 UDP（`+101`）。TCP 靠 conntrack 自身超时，不走这条路径。
@@ -261,13 +261,13 @@ UDP Service 缩容（删 endpoint）
 
 ## 6. 验证与边界
 
-### 6.1 代码回核（当前工作区 HEAD `95f66635edf`）
+### 6.1 代码回核（当前工作区 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`）
 
 - `pkg/proxy/conntrack/cleanup.go`：`CleanStaleEntries+0`(47)、`ipFamilyMap`(189)
 - `pkg/proxy/conntrack/conntrack.go`：`New+0`(50)、`newConntracker+0`(54)、`ct.ListEntries+0`(59)、`ct.DeleteEntries+0`(69)
 - `pkg/proxy/conntrack/filter.go`：`newFlowFilter+0`(36)、`flowKey+0`(47)、`f.MatchConntrackFlow+0`(61)
 - `pkg/proxy/conntrack/sysctls.go`：`SetSysctls+0`(35)、`setSysctls+0`(68)、`getConntrackMax+0`(131) 及各 setter
-- `pkg/proxy/config/config.go`：`NewServiceCIDRConfig+0`(370)、`c.RegisterEventHandler+0`(397)、`c.Run+0`(402)、`c.handleServiceCIDREvent+0`(413)
+- `pkg/proxy/config/config.go`：`NewServiceCIDRConfig+0`(370)、`ServiceCIDRConfig.RegisterEventHandler+0`(397)、`ServiceCIDRConfig.Run+0`(402)、`ServiceCIDRConfig.handleServiceCIDREvent+0`(413)
 - 控制面 `pkg/controller/servicecidrs/servicecidrs_controller.go`：`NewController+0`(71)、`Run+0`(137)、`sync+0`(294)
 - proxier：iptables `OnServiceCIDRsChanged`(527, no-op)、ipvs `OnServiceCIDRsChanged`(655, no-op)、nftables `OnServiceCIDRsChanged`(872, 实现)；三处 `CleanStaleEntries` 调用点 iptables 1429 / ipvs 1251 / nftables 1874
 

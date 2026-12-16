@@ -2,7 +2,7 @@
 
 # 调度器抢占（Preemption）专题
 
-> **代码基准**：`k8s.io/kubernetes`，adrian@`6bf0bfd51d7`（2026-11-26，工作区文档产物外干净），Go 1.27.4。
+> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区文档产物外干净），Go 1.27.5。
 > **范围**：kube-scheduler 在「Filter 阶段全部节点判 `Unschedulable`、无节点能放下 Pod」时如何触发抢占——从 PostFilter 扩展点入口，到资格检查、选节点选受害者、驱逐、nominated node 回队，再到下一轮绑定的完整顺序。覆盖单 Pod 抢占为主，PodGroup 抢占与异步抢占作为分支说明；并说明 DRA 抢占如何通过新增的 `VictimExtensions` / `NominationExtensions` 扩展点接入（细节归 [DRA动态资源分配.md](DRA动态资源分配.md)）。
 > **不覆盖**：victim Pod 被驱逐后在 kubelet / eviction API 侧的实际终止过程；PriorityClass 的创建与优先级数值设计；DRA claim 释放的内部判定细节。
 > **主文件**：`pkg/scheduler/framework/preemption/`（Evaluator / Executor / manager）、`pkg/scheduler/framework/plugins/defaultpreemption/`（默认 PostFilter 插件）、`pkg/scheduler/schedule_one.go`（触发点）。
@@ -125,7 +125,9 @@ sequenceDiagram
 | 候选全部违反 PDB | 所有方案都违反 PDB | 仍会选一个（violating 候选兜底），但优先选违规最少的 |
 | 受害者驱逐失败 | DELETE 被 webhook 拒绝等 | Executor 记错误指标；抢占者滞留队列，下一轮重新抢占 |
 | 受害者已在删除中 | victim 已有 DeletionTimestamp | 跳过重复 DELETE，仅补 `AssumeVictim` 跟踪 |
-| 受害者是 WaitingPod / 在 PreBind | 还没落到 apiserver | 在调度器内存里直接抢占/取消绑定，不发 DELETE |
+| 受害者是 WaitingPod | 还没落到 apiserver | `waitingPod.Preempt()` 成功即内存内抢占，不发 DELETE |
+| 受害者正处 PreBind、尚未 MarkPrebound | 绑定周期还没产生不可回滚的 API 写入 | `podInPreBind.CancelPod()` 取消绑定周期，不发 DELETE |
+| 受害者 PreBind 已 MarkPrebound（如 `VolumeBinding.PreBind` 已开始改 API） | 绑定周期不可取消 | `CancelPod` 返回 false → 退回 `DeletePod` 真删；generic ephemeral volume 随 Pod 一起回收 |
 | 重复抢占 | 抢占者已 nominated 在同节点 | `PodEligibleToPreemptOthers` 拒绝重复抢占 |
 | 抢占成功但受害者未消失 | 驱逐异步进行中 | 抢占者滞留队列，直到受害者终止、下一轮 Filter 通过 |
 
@@ -298,6 +300,54 @@ Scheduler.schedulePod (schedule_one.go)
 
 **DRA 下的额外一致性：** `DRAPreemption` 开启时，nominator 用 `TracksNominationInMemory` 在内存里跟踪 nomination，`NominatedNodeName`（`frameworkImpl` 委托给 nominator）优先返回内存值；`prepareCandidateAsync` 退出前若 `needsActivation` 被置位，必须显式 `Activate`——因为 `AssumeVictim` 可能还没为所有 victim 跑完，不能只靠「最后一个 victim 已 terminating」放行。
 
+### 2.6.1 不可回滚的绑定期：`MarkPrebound` 把「取消绑定」降级为「删 Pod」
+
+`MarkPrebound` 原本只有一个含义：PreBind **全部跑完**、即将 bind，此时取消已无意义。现在它多了一层语义——**插件在做不可回滚的 API 改动之前，主动把自己标记成「不可取消」**，让抢占方从「取消绑定周期」退回到「删 Pod」。
+
+驱动这件事的是 generic ephemeral volume：`VolumeBinding.PreBind` 一旦调了 `BindPodVolumes`，PVC/PV 的绑定关系已经写进 apiserver，`Unreserve` 只能回滚 assume 的缓存、回滚不了这些 API 更新。如果此时抢占把绑定周期 cancel 掉，Pod 永远绑不上、PVC 却留着，成为泄漏。
+
+```text
+抢占一个正在 PreBind 的 victim（executor.preemptVictim）
+  ├── GetWaitingPod(uid) != nil → waitingPod.Preempt() → 内存抢占，preemptedInMemory=true
+  ├── 否则 GetPodInPreBind(uid) != nil
+  │     └── podInPreBind.CancelPod("preempted by <plugin>")
+  │           ├── finished == true  → return false   ← MarkPrebound 已置位
+  │           │     └── 落到下面的 !preemptedInMemory 分支：打 DisruptionTarget 条件 + DeletePod
+  │           └── finished == false → cancel(cause)  → preemptedInMemory=true
+  └── !preemptedInMemory → PatchPodStatus(DisruptionTarget) + DeletePod
+```
+
+`VolumeBinding.PreBind` 在 `BindPodVolumes` **之前**插入这道闸门：
+
+```text
+VolumeBinding.PreBind (volume_binding.go#(*VolumeBinding).PreBind+0, :571)
+  ├── 取 stateData.podVolumes；拿不到 → errNoPodVolumeForNode
+  ├── +18 (:589) fh.GetPodInPreBind(pod.UID)
+  │     └── bindingPod != nil && !bindingPod.MarkPrebound()
+  │           └── return fwk.AsStatus(context.Cause(ctx))   ← 抢占已发生，本周期作废
+  ├── BindPodVolumes（写 API，不可回滚）
+  └── ...
+```
+
+三个必须理解的细节：
+
+1. **`MarkPrebound` 返回 bool，失败即放弃本周期**：返回 false 说明抢占已经 `cancel()` 过这个 Pod 的绑定周期，`VolumeBinding` 不应再继续写 API；`fwk.AsStatus(context.Cause(ctx))` 把抢占原因原样透出。
+2. **`fh` 可能为 nil**：`VolumeBinding` struct 新增 `fh fwk.Handle` 字段，由 `New`（`volume_binding.go#New+0`，:620）注入；单测里直接构造 `VolumeBinding{}` 时 `fh == nil`，所以代码里显式 `if pl.fh != nil` 保护，行为与改动前一致。
+3. **两条 MarkPrebound 路径并存**：`bindingCycle` 在 `RunPreBindPlugins` 之后也会调一次 `GetPodInPreBind(...).MarkPrebound()`（`schedule_one.go#(*Scheduler).bindingCycle+77`，定义行 :352，=第 429 行），那是「PreBind 全跑完」的老语义；插件内那次是「我要开始写 API」的新语义。同一个 flag（`podInPreBind.finished`）承载两种时机，`CancelPod` 只看它是否已置位。
+
+| 符号 | 文件与偏移 |
+|---|---|
+| `VolumeBinding.PreBind` | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#(*VolumeBinding).PreBind+0`（定义行 :571） |
+| 闸门调用点 | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#(*VolumeBinding).PreBind+18`（=第 589 行） |
+| `New`（注入 `fh`） | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#New+0`（定义行 :620） |
+| `podInPreBind.MarkPrebound` | `pkg/scheduler/framework/runtime/pods_in_prebind_map.go#(*podInPreBind).MarkPrebound+0`（定义行 :89） |
+| `podInPreBind.CancelPod` | `pkg/scheduler/framework/runtime/pods_in_prebind_map.go#(*podInPreBind).CancelPod+0`（定义行 :74） |
+| `frameworkImpl.GetPodInPreBind` | `pkg/scheduler/framework/runtime/framework.go#(*frameworkImpl).GetPodInPreBind+0`（定义行 :2570） |
+| `Executor.preemptVictim`（WaitingPod / PreBind / 真删 三路分支） | `pkg/scheduler/framework/preemption/executor.go#(*Executor).preemptVictim+0`（定义行 :194） |
+| `bindingCycle` 的老闸门 | `pkg/scheduler/schedule_one.go#(*Scheduler).bindingCycle+77`（定义行 :352） |
+
+**用户可见差异**：过去「抢占一个正在绑卷的 Pod」表现为该 Pod 的绑定周期被静默取消、Pod 回队重调；现在它会被真正 DELETE，`DisruptionTarget` 条件出现、Pod 进入 Terminating。若 Pod 带 generic ephemeral volume，其自动生成的 PVC 也随 owner 被回收——这正是本次改动的目的。
+
 ### 2.7 异步抢占一致性、扩展器与 PodGroup 跨节点受害者（加深）
 
 #### 异步抢占一致性（`isRunningPreemption`，`executor.go` `+0`）
@@ -382,7 +432,7 @@ getCrossNodesVictims
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码回核**：本专题锚点均在基准 `6bf0bfd51d7` 上用 `codegraph_explore` 回核，抽样 5 处：`DefaultPreemption.PostFilter`、`Evaluator.Preempt`、`Evaluator.DryRunPreemption`、`Executor.ActuatePodPreemption`、`canReleaseOnNode`（定义行见 §3.3 索引表，行号由 sr_tools offset 实时获取）。`prepareCandidate` 经回核为 `+0` 定义（旧文档记的 `:370` 是注释行，已修正）。
+- **代码回核**：本专题锚点均在基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上用 `codegraph_explore` 回核，抽样 5 处：`DefaultPreemption.PostFilter`、`Evaluator.Preempt`、`Evaluator.DryRunPreemption`、`Executor.ActuatePodPreemption`、`canReleaseOnNode`（定义行见 §3.3 索引表，行号由 sr_tools offset 实时获取）。`prepareCandidate` 经回核为 `+0` 定义（旧文档记的 `:370` 是注释行，已修正）。
 - **生产实测**：**未实测** `[待运行验证]`。事件观测（`Scheduled` / `Preempted` / `FailedScheduling`）、`nominatedNodeName` 字段、被驱逐 Pod 的 Terminating 状态与 `DisruptionTarget` 条件均为代码推断，未在真实集群执行抢占验证。
 
 ### 3.2 已知缺口和待验证事项

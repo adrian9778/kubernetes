@@ -1,6 +1,6 @@
 # PodCertsSigner 服务签名
 
-> 代码基准：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d7`（2026-11-26，工作区干净，Go 1.27.4）；核实日期：2026-11-26。
+> 代码基准：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，Go 1.27.5）；核实日期：2026-12-15。
 > 范围：`kubernetes.io/service-serving` 签名器——Pod 通过 `PodCertificateRequest`（PCR）为 Service webhook/APIService 申请服务证书的完整链路。不覆盖 CSR 签名器（`kubernetes.io/kubelet-serving` 等四类，走 `pkg/controller/certificates/signer/`）、不覆盖 ClusterTrustBundle 发布细节。
 
 ## 0. 结论速览

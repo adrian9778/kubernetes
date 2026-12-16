@@ -2,7 +2,7 @@
 
 # informer resync 机制专题
 
-> **代码基准**：adrian @ `95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，Go 1.27.4）。工作区仅 `.codegraph/` 未跟踪。区间 `6bf0bfd..HEAD` 非 docs 代码零改动，故 resync 相关符号与基线一致；本文全部锚点在当前 HEAD 复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。工作区仅 `.codegraph/` 未跟踪。区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动，故 resync 相关符号与基线一致；本文全部锚点在当前 HEAD 复核。
 > **范围**：client-go SharedIndexInformer 的 resync（重新同步）机制——resyncPeriod 如何确定、shouldResync 如何判定、resync 事件如何产生并分发、以及 resync 与 List/Watch 的关系。
 > **不覆盖**：DeltaFIFO 的 List/Watch 增量（见篇 11）；etcd 侧的 watch；具体 controller 如何使用 resync。
 > **主文件**：`staging/src/k8s.io/client-go/tools/cache/shared_informer.go`（resync 判定与分发）、`.../cache/delta_fifo.go`（Sync Delta）、`.../cache/controller.go`（Config.FullResyncPeriod）。
@@ -114,14 +114,14 @@ t=60s   resync 触发 → OnUpdate(A, A) → 重新调谐
 
 | 角色 | 文件 | 符号（偏移以定义行为 +0） |
 |---|---|---|
-| resync 判定（processor） | `cache/shared_informer.go` | `sharedProcessor.shouldResync`（:1364） |
-| resync 判定（listener） | `cache/shared_informer.go` | `processorListener.shouldResync`（:1593）、`determineNextResync`（:1602 附近） |
-| resync 周期确定 | `cache/shared_informer.go` | `determineResyncPeriod`（:1035）、`minimumResyncPeriod`（:1050） |
+| resync 判定（processor） | `cache/shared_informer.go` | `staging/src/k8s.io/client-go/tools/cache/shared_informer.go#(*sharedProcessor).shouldResync+0`（定义行 :1364） |
+| resync 判定（listener） | `cache/shared_informer.go` | `staging/src/k8s.io/client-go/tools/cache/shared_informer.go#(*processorListener).shouldResync+0`（定义行 :1593）、`#(*processorListener).determineNextResync+0`（定义行 :1604） |
+| resync 周期确定 | `cache/shared_informer.go` | `staging/src/k8s.io/client-go/tools/cache/shared_informer.go#determineResyncPeriod+0`（定义行 :1035）、`#minimumResyncPeriod+0`（定义行 :1050） |
 | resync 投递 | `cache/shared_informer.go` | `sharedProcessor.distribute`（sync bool 分支） |
 | 事件转换 | `cache/shared_informer.go` | `processorListener.run`（OnUpdate old==new） |
 | 通知类型 | `cache/shared_informer.go` | `addNotification`（:842，含 `isInInitialList`） |
-| Config resync 字段 | `cache/controller.go` | `Config.FullResyncPeriod`（:76）、`Config.ShouldResync` |
-| DeltaFIFO Sync | `cache/delta_fifo.go` | `Sync DeltaType`（:201） |
+| Config resync 字段 | `cache/controller.go` | `staging/src/k8s.io/client-go/tools/cache/controller.go#Config+31`（定义行 :46）=第 77 行，字段 `FullResyncPeriod`；`#Config+43`（定义行 :46）=第 89 行，字段 `ShouldResync` |
+| DeltaFIFO Sync | `cache/delta_fifo.go` | `staging/src/k8s.io/client-go/tools/cache/delta_fifo.go#Sync+0`（定义行 :201） |
 
 ### 2.2 技术前置条件
 
@@ -159,7 +159,7 @@ sharedIndexInformer.Run
 | desired < check | 上调到 check + Warning |
 | 否则 | desired |
 
-**最小值：** `minimumResyncPeriod = 1 * time.Second`（:1050）；小于此值上调到 1s。
+**最小值：** `staging/src/k8s.io/client-go/tools/cache/shared_informer.go#minimumResyncPeriod+0`（定义行 :1050）= `1 * time.Second`；小于此值上调到 1s。
 
 ### 2.4 关键算法：resync 判定与投递
 
@@ -198,7 +198,7 @@ sharedIndexInformer.Run
 | 规则 | 锚点 | 为什么必须保持 |
 |---|---|---|
 | resyncPeriod=0 不 resync | `processorListener.shouldResync`（:1595 ～ :1597） | 有些 handler 不希望被周期性打扰 |
-| resyncPeriod 下限 1s | `minimumResyncPeriod`（:1050） | 防止过小周期打爆处理器 |
+| resyncPeriod 下限 1s | `staging/src/k8s.io/client-go/tools/cache/shared_informer.go#minimumResyncPeriod+0`（定义行 :1050） | 防止过小周期打爆处理器 |
 | resyncPeriod 上调到 check period | `determineResyncPeriod`（:1044 ～ :1046） | 避免 resync 周期小于检查周期导致无法按时触发 |
 | resync 投递 old==new | `processorListener.run` updateNotification 分支 | 让处理器区分 resync 与真变更 |
 | resync 背压不丢 | `processorListener.add`（addCh 阻塞） | 缓慢 handler 不丢 resync 事件（靠 addCh 缓冲 + 阻塞） |
@@ -208,7 +208,7 @@ sharedIndexInformer.Run
 
 ### 3.1 代码回核与生产实测记录
 
-- **代码回核**：本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26）上复核（`sharedProcessor.shouldResync`、`processorListener.shouldResync`、`determineResyncPeriod`、`minimumResyncPeriod`、`sharedProcessor.distribute` 的 sync 分支、`addNotification`、`Sync DeltaType`、`sharedIndexInformer`、`handleDeltas`、`sharedProcessor.run` —— 全部以符号+偏移定位，行号用 offset 实时取）。相对旧基准 `782c049`，resync 机制相关符号的定义行与语义**零漂移**。
+- **代码回核**：本专题所有「符号+偏移」均在基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15）上复核（`sharedProcessor.shouldResync`、`processorListener.shouldResync`、`determineResyncPeriod`、`minimumResyncPeriod`、`sharedProcessor.distribute` 的 sync 分支、`addNotification`、`Sync DeltaType`、`sharedIndexInformer`、`handleDeltas`、`sharedProcessor.run` —— 全部以符号+偏移定位，行号用 offset 实时取）。相对旧基准 `782c049`，resync 机制相关符号的定义行与语义**零漂移**。
 - **生产实测**：**未实测** `[待运行验证]`。resync 的实际触发周期、`OnUpdate(old==new)` 的到达、以及控制器对 resync 的处理均为代码推断，未在真实集群观测。
 
 ### 3.2 relist 与 resync 的时序协作（补缺口）
@@ -334,7 +334,7 @@ WatchList 不支持时回落到常规 List（注释：`This is expected if watch
 
 #### handleBatchDeltas（batch 处理路径，加深）
 
-**源码：** `shared_informer.go handleBatchDeltas+0`（:1134）
+**源码：** `staging/src/k8s.io/client-go/tools/cache/shared_informer.go#(*sharedIndexInformer).handleBatchDeltas+0`（定义行 :1134）
 ```text
 handleBatchDeltas(logger, deltas, isInInitialList)
 ├── s.blockDeltas.Lock()（与 handleDeltas 同一把锁）

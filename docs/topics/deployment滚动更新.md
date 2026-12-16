@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 Deployment 滚动更新的**先扩后缩、可用性预算、比例伸缩、回滚**讲透：`syncDeployment` 策略分派、`rolloutRolling` 调谐新/旧 RS、`maxSurge`/`maxUnavailable` 计算、`GetReplicaSetProportion` 比例分配。
 >
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/deployment/`。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/deployment/`。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `dc.rolloutRolling+0`。
 >
@@ -118,10 +118,10 @@ reconcileOldReplicaSets(ctx, allRSs, oldRSs, newRS, d)
 | 函数 | 作用 |
 |---|---|
 | `MaxSurge+0` | 把 `maxSurge`（百分比或绝对数）换算为绝对副本数；非 RollingUpdate 返回 0 |
-| `MaxUnavailable+0` | 换算为绝对不可用数；`replicas==0` 返回 0；结果超过 replicas 时**封顶到 replicas** |
-| `ResolveFenceposts+0` | 两者真正换算发生地（见下）；两者都为 0 时兜底 unavailable=1 |
+| `pkg/controller/deployment/util/deployment_util.go` · `MaxUnavailable` `+0` | 换算为绝对不可用数；`replicas==0` 返回 0；结果超过 replicas 时**封顶到 replicas** |
+| `pkg/controller/deployment/util/deployment_util.go` · `ResolveFenceposts` `+0` | 两者真正换算发生地（见下）；两者都为 0 时兜底 unavailable=1 |
 
-**百分比换算的精确规则（`ResolveFenceposts+0`，旧版「round up/down 未读」已补）：**
+**百分比换算的精确规则（`pkg/controller/deployment/util/deployment_util.go` · `ResolveFenceposts` `+0`，旧版「round up/down 未读」已补）：**
 - **`maxSurge` 用 `roundUp=true`**（向上取整）：`GetScaledValueFromIntOrPercent(..., roundUp=true)`。10 副本 + `maxSurge: 25%` → 3（2.5→3）。
 - **`maxUnavailable` 用 `roundUp=false`**（向下取整）：10 副本 + `maxUnavailable: 25%` → 2（2.5→2）。
 - **两者都解析为 0 时，强制 `unavailable = 1`**（注释：校验不允许用户显式都填 0，但 `maxUnavailable` 向下取整可能落到 0；万一 surge 因 quota 失败，至少留 1 个 unavailable 预算，避免死锁）。
@@ -164,12 +164,12 @@ Pod 模板变更 → Deployment 入队 → syncDeployment (deployment_controller
 
 ### 6.1 代码回核
 
-本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核：
+本专题所有「符号+偏移」均在当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 复核：
 - `sync.go`：`dc.scale+0`、`dc.isScalingEvent+0`、`sync`（DeploymentController 方法）
 - `rolling.go`：`dc.rolloutRolling+0`、`dc.reconcileRollingReplicaSets+0`、`dc.reconcileNewReplicaSet+0`、`dc.reconcileOldReplicaSets+0`、`dc.cleanupUnhealthyReplicas+0`、`dc.scaleDownOldReplicaSetsForRollingUpdate+0`
 - `progress.go`：`dc.syncRolloutStatusAfter+0`、`dc.syncRolloutStatus+0`（四分支判定）
 - `rollback.go`：`dc.rollback+0`、`dc.rollbackToTemplate+0`
-- `MaxSurge+0`（util:470）、`MaxUnavailable+0`（:449）、`ResolveFenceposts+0`（:886）、`NewRSNewReplicas+0`（:820）、`GetReplicaSetProportion+0`、`EqualIgnoreHash+0`（:619）、`SetNewReplicaSetAnnotations+0`（:232）
+- `MaxSurge+0`（util:470）、`pkg/controller/deployment/util/deployment_util.go#MaxUnavailable+0`（:449）、`pkg/controller/deployment/util/deployment_util.go#ResolveFenceposts+0`（:886）、`NewRSNewReplicas+0`（:820）、`GetReplicaSetProportion+0`、`EqualIgnoreHash+0`（:619）、`SetNewReplicaSetAnnotations+0`（:232）
 - `dc.scale+0`、`dc.isScalingEvent+0`
 
 ### 6.2 生产实测
@@ -196,8 +196,8 @@ Pod 模板变更 → Deployment 入队 → syncDeployment (deployment_controller
 
 ---
 
-## 7. 基准同步核对（2026-11-26）
+## 7. 基准同步核对（2026-12-15）
 
-本篇先于基准 `adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 复核，本轮（2026-11-26）重新对齐到当前 HEAD `adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`。Deployment 包在 `6bf0bfd..HEAD` 区间非 docs 代码零改动，正文锚点定义行未变；本轮 grep 逐一复核下列锚点全部吻合，并补 §3.2 进度/超时、§4.1 百分比换算、§4.5 回滚三处缺口。
+本篇先于基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 复核，本轮（2026-12-15）重新对齐到当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`。Deployment 包在 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 区间非 docs 代码零改动，正文锚点定义行未变；本轮 grep 逐一复核下列锚点全部吻合，并补 §3.2 进度/超时、§4.1 百分比换算、§4.5 回滚三处缺口。
 
 引用校验：✗ 0。

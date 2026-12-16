@@ -1,7 +1,7 @@
 # Kubernetes 源码走读文档
 
 > 面向新手的 Kubernetes 源码阅读文档库：从系统骨架到函数级源码，主线为 Pod 从 `kubectl run` 到容器运行的完整生命周期。
-> 源码基准：commit `8893923938107170c86eb4b8cc2b7225b4e44e9b`（2026-11-18，master，工作区干净），Go 1.27.4（`.go-version`）。范围与约定见 [00-文档说明与约定](00-文档说明与约定.md)。
+> 源码基准：commit `8893923938107170c86eb4b8cc2b7225b4e44e9b`（2026-11-18，master，工作区干净），Go 1.27.5（`.go-version`）。范围与约定见 [00-文档说明与约定](00-文档说明与约定.md)。
 
 ## 学习路径
 ```mermaid
@@ -49,7 +49,7 @@ flowchart TD
 | 21 | 第四层 | [设备插件与网络边界](21-设备插件与网络边界.md) | 设备注册/Allocate 进入 CRI config；kubelet 与 CNI 的职责边界 |
 
 ## 专题（topics/）
-跨篇的机制纵深专题单独汇总在 **[topics/README.md](topics/README.md)**（与本目录同级的独立专题库，按调度 / apiserver·storage / kubelet / 控制器·网络·client-go / 运维·元 分类索引，共 33 篇）。
+跨篇的机制纵深专题单独汇总在 **[../topics/README.md](../topics/README.md)**（与本目录同级的独立专题库，按调度 / apiserver·storage / kubelet / 控制器·网络·client-go / 运维·元 分类索引，共 33 篇）。
 主线篇读完后的子系统深挖走那份索引；本文件只维护编号主线篇。
 
 ## 阅读建议

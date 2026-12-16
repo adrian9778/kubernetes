@@ -2,7 +2,7 @@
 
 # etcd watch 链路
 
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.4（`.go-version`）。全部「符号+偏移」在当前工作区（HEAD + 无相关未提交改动）复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5（`.go-version`）。全部「符号+偏移」在当前工作区（HEAD + 无相关未提交改动）复核。
 > **范围**：覆盖 kube-apiserver **服务端 watch 推送链路**——etcd3 watcher → watchChan 事件处理 → Cacher（watch cache）→ apiserver watch handler → 客户端。**不覆盖**客户端 informer 的 resync/DeltaFIFO（见 [informer-resync机制](informer-resync机制.md)）、etcd 写入路径（见 [etcd3写入路径](etcd3写入路径.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`，如 `w.Watch+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取，正文不写绝对行号。
 > **事实红线**：生产实测与代码推断分开标注；未在真实集群验证的运行期行为标 `[待运行验证]`。
@@ -135,7 +135,7 @@ Watch(ctx, key, rev, opts)                       w.Watch+0
 - `SendInitialEvents` 为 nil 或 true → 返回 0（要发一致性 LIST + 结束 bookmark）。
 - 否则（只要事件流）→ 取 etcd 当前 `Header.Revision` 作为起点。
 
-### 2.3 `watchChan.run`——sync + watch（`wc.run+0`）
+### 2.3 `watchChan.run`——sync + watch（`staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go#(*watchChan).run+0`（定义行 :282））
 
 ```text
 run(initialEventsEndBookmarkRequired, forceInitialEvents)    wc.run+0
@@ -191,7 +191,7 @@ Cacher.Watch(ctx, key, opts)                      c.Watch+0
 
 - 窗口实现：`watchCacheHistory`（`watch_cache_history.go`）环形数组，`startIndex`/`endIndex`。
 - 容量边界：下界 `defaultLowerBoundCapacity = 100`，上界 `defaultUpperBoundCapacity = 100*1024 = 102400`（`watch_cache_history.go:33~38`）；上界还会按 `eventFreshDuration` 比例放大（`capacityUpperBound+0`）。
-- 写入：`watchCache.processEvent+0` → `w.history.updateCache(wcEvent)`；写满时 `startIndex++` 丢最旧（`watch_cache_history.go` `updateCache+0`）。
+- 写入：`staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go#(*watchCache).processEvent+0`（定义行 :201）→ `w.history.updateCache(wcEvent)`；写满时 `startIndex++` 丢最旧（`staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_history.go#(*watchCacheHistory).updateCache+0`（定义行 :122））。
 - 自适应伸缩 `resizeCacheLocked+0`：
   - 满 & 最旧事件在 `eventFreshDuration` 内 → 容量 **×2**（事件来得快，扩大窗口）。
   - 满 & 最近 1/4 事件都超出 `eventFreshDuration` → 容量 **÷2**（防 flapping，缩到下界为止）。
@@ -252,7 +252,7 @@ informer Reflector 发起 watch
 | 保证 | 锚点 | 为什么必须保持 |
 |---|---|---|
 | 不丢事件（背压） | `wc.sendEvent+0`、`wc.queueEvent+0`（阻塞 select） | 客户端慢时反压 etcd 读取，informer 不漏变更 |
-| 先全量后增量 | `wc.run+0`（sync → startWatching） | 从当前状态开始，不漏 watch 前的变化 |
+| 先全量后增量 | `staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go#(*watchChan).run+0`（定义行 :282）（sync → startWatching） | 从当前状态开始，不漏 watch 前的变化 |
 | 读扩展 | `c.Watch+0`（共享内存 buffer） | 大量客户端 watch 不打爆 etcd |
 | 同 RV 事件不漏 | `c.dispatchEvent+0`（`<= syncedResourceVersion` 判据） | 一个 etcd 事务共享 RV，必须收全 |
 | 并发解码不乱序 | `collectEventProcessing`（按投递顺序收结果） | 加速 transform 不改变事件次序 |
@@ -263,9 +263,9 @@ informer Reflector 发起 watch
 
 ## 7. 验证与边界
 
-### 7.1 代码回核（当前工作区 HEAD `95f66635edf`）
+### 7.1 代码回核（当前工作区 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`）
 
-- etcd3：`w.Watch+0`、`w.createWatchChan+0`、`w.getStartWatchResourceVersion+0`、`wc.run+0`、`wc.sync+0`、`wc.syncPaginated+0`、`wc.syncStreamRecursive+0`、`wc.startWatching+0`、`wc.processEvents+0`、`wc.serialProcessEvents+0`、`wc.concurrentProcessEvents+0`、`wc.sendEvent+0`、`wc.queueEvent+0`
+- etcd3：`w.Watch+0`、`w.createWatchChan+0`、`w.getStartWatchResourceVersion+0`、`staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go#(*watchChan).run+0`（定义行 :282）、`wc.sync+0`、`wc.syncPaginated+0`、`wc.syncStreamRecursive+0`、`wc.startWatching+0`、`wc.processEvents+0`、`wc.serialProcessEvents+0`、`wc.concurrentProcessEvents+0`、`wc.sendEvent+0`、`wc.queueEvent+0`
 - Cacher：`c.Watch+0`、`c.watch+0`、`c.dispatchEvents+0`、`c.dispatchEvent+0`、`c.startDispatching+0`
 - 窗口：`watchCache.processEvent+0`、`watchCacheHistory.updateCache+0`、`resizeCacheLocked+0`、`isCacheFullLocked+0`、`capacityUpperBound+0`
 - 接口层：`ListResource+0`、`handleWatch+0`、`serveWatchHandler+0`

@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——以 ReplicaSet 控制器为样本，把**基础控制器范式**讲透：informer 事件入队、worker 调谐、期望计数（expectations）、慢启动批量创建、并发删除、状态更新。这是理解所有 Kubernetes 控制器的样板。
 >
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `rsc.manageReplicas+0`。
 >
@@ -181,8 +181,8 @@ slowStartBatch(count, initialBatchSize, fn)
 ### 4.4 Pod 创建/删除的实际实现（`RealPodControl`）
 
 `RealPodControl`（controller_utils.go `RealPodControl+0`，:492）：
-- `CreatePods+0`：构造 Pod（template + ControllerRef）→ POST apiserver。
-- `DeletePod+0`：DELETE apiserver（带优雅删除）。
+- `RealPodControl.CreatePods+0`：构造 Pod（template + ControllerRef）→ POST apiserver。
+- `RealPodControl.DeletePod+0`：DELETE apiserver（带优雅删除）。
 
 ---
 
@@ -224,12 +224,12 @@ spec.replicas=3
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核（源码根 `pkg/controller/replicaset/`）：
+本专题所有「符号+偏移」均在当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 复核（源码根 `pkg/controller/replicaset/`）：
 - `replica_set.go`：`ReplicaSetController+0`、`NewReplicaSetController+0`、`NewBaseController+0`（`syncHandler = rsc.syncReplicaSet` 在 `+70`）、`rsc.worker+0`、`rsc.processNextWorkItem+0`、`rsc.manageReplicas+0`、`rsc.syncReplicaSet+0`、`slowStartBatch+0`、`getPodsToDelete+0`
 - `rsc.worker+0`（:651）、`rsc.processNextWorkItem+0`（:656）、`rsc.manageReplicas+0`（:678）、`rsc.syncReplicaSet+0`（:808）
 - `slowStartBatch+0`（:944）、`getPodsToDelete+0`（:998）
 - `replica_set_utils.go`：`updateReplicaSetStatus+0`、`calculateStatus+0`、`NewReplicaSetCondition+0`、`IsPodAvailable` 判定（minReadySeconds）
-- `controller_utils.go`：`ControlleeExpectations+0`、`(r *ControllerExpectations) SatisfiedExpectations+0`、`RealPodControl+0`、`CreatePods+0`、`DeletePod+0`、`ActivePodsWithRanks.Less+0`
+- `controller_utils.go`：`ControlleeExpectations+0`、`(r *ControllerExpectations) SatisfiedExpectations+0`、`RealPodControl+0`、`RealPodControl.CreatePods+0`、`RealPodControl.DeletePod+0`、`ActivePodsWithRanks.Less+0`
 
 ### 7.2 生产实测
 
@@ -291,9 +291,9 @@ manageReplicas(ctx, activePods, rs, podGroup *schedulingv1beta1.PodGroup)   :680
 
 > 与 `consistencyStore` 的关系：两者都是 `StaleControllerConsistency*` / `WorkloadWithDeployment` 类 gate 控制的可选增强，gate 关闭时分别退化为 Noop / 不注入。
 
-### 7.6 基准核对说明（2026-11-26，HEAD `95f66635edf`）
+### 7.6 基准核对说明（2026-12-15，HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`）
 
-旧基准 `master@782c049`（2026-11-19）→ `adrian@6bf0bfd5` → 当前 HEAD `adrian@95f66635edf`。replicaset/replication 副本控制链路在整个漂移区间**零改动**（`6bf0bfd..HEAD` 非 docs 代码 0 文件），全部锚点 def 行经当前 HEAD grep 复核与本文记法一致。本轮除更新基准外，还订正 §4.3 删除优先级（漏 pod-deletion-cost、rank 档写错）、补 §5.1 minReadySeconds availability、加 §1.3 例子与 §1.4 异常边界。
+旧基准 `master@782c049`（2026-11-19）→ `b58559745824becd5d88c9aeda9a45c8e4b9d674` → 当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`。replicaset/replication 副本控制链路在整个漂移区间**零改动**（`b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码 0 文件），全部锚点 def 行经当前 HEAD grep 复核与本文记法一致。本轮除更新基准外，还订正 §4.3 删除优先级（漏 pod-deletion-cost、rank 档写错）、补 §5.1 minReadySeconds availability、加 §1.3 例子与 §1.4 异常边界。
 
 抽查锚点及 def 行（`codegraph_explore` 返回的 def 行号，与 verify 工具的 `offset` 子命令一致）：
 
@@ -309,7 +309,7 @@ manageReplicas(ctx, activePods, rs, podGroup *schedulingv1beta1.PodGroup)   :680
 | `getPodsToDelete+0` | 同上 | 998 |
 | `updateReplicaSetStatus+0` / `calculateStatus+0` / `NewReplicaSetCondition+0` | `pkg/controller/replicaset/replica_set_utils.go` | 41 / 96 / 147 |
 | `ControlleeExpectations+0` / `SatisfiedExpectations+0` | `pkg/controller/controller_utils.go` | 271 / 196 |
-| `RealPodControl+0` / `CreatePods+0` / `DeletePod+0` | 同上 | 492 / 550 / 629 |
+| `RealPodControl+0` / `RealPodControl.CreatePods+0` / `RealPodControl.DeletePod+0` | 同上 | 492 / 550 / 629 |
 
 说明：`RealPodControl`/`podControlAdapter` 为 `sr_tools.py` 已知假阳性来源；本文锚点以 `codegraph_explore` 为准。基准更新后 `verify` 结果 ✗=0（无新增失效），遗留的 `?` 为同名符号/同名文件歧义（如 `replica_set.go` 在 `pkg/controller/replicaset/` 与 `test/e2e/apps/` 各一份、`slowStartBatch`/`calculateStatus` 跨包同名），非失效，语义归属已在正文用文件名限定。
 

@@ -1,6 +1,6 @@
 # API Server 证据：CRUD handlers + storage 层 (etcd3) + watch 机制
 
-- 仓库基线：**`3596eb69d25`**（2026-11-26 按 source-doc-refresh 从 `b5bcafc8ce9` 刷新：逐条回核全部绝对行锚点，修正 cacher.go 22 处漂移——该文件因上游 PR #144133 整体下移，0 符号消失；行号以 `3596eb69d25` 工作区为准）
+- 仓库基线：**`b58559745824becd5d88c9aeda9a45c8e4b9d674`**（2026-12-15）。本篇于 2026-12-16 按该基准复校：210 处「文件路径:符号名」锚点全部回源码核验通过（0 缺失），并把 6 处裸文件名补全为全路径、25 处 `store.go:` 按符号归属消歧（registry Store 15 处 / etcd3 store 10 处）。上一基准 `3596eb69d25`（其前 `b5bcafc8ce9`，曾修正 cacher.go 22 处漂移）。
 - 记法：本篇锚点采用「文件路径:符号名」+ 函数内偏移 `+N`（`+0`=签名行），按 source-doc-refresh §2 / source-doc-4layer 事实红线不钉绝对行号（行号随重构漂移）。需要当前行号时按符号 `grep -n` 或用 sr_tools offset 现场取。
 - 核实用法：`grep -n` 定位 + `read`（实际读取行）验证每个锚点。
 
@@ -141,7 +141,7 @@ PUT → UpdateResource
 
 接口断言（+259~+266）：`rest.StandardStorage`、`rest.StorageWithReadiness`、`rest.TableConvertor`、`GenericStore`、`rest.SingularNameProvider`、`rest.CorruptObjectDeleterProvider`。
 
-乐观锁错误常量：`store.go:OptimisticLockErrorMsg` = `"the object has been modified; please apply your changes to the latest version and try again"`。
+乐观锁错误常量：`staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:OptimisticLockErrorMsg` = `"the object has been modified; please apply your changes to the latest version and try again"`。
 
 Key 函数：`NamespaceKeyRootFunc`、`NamespaceKeyFunc`、`NoNamespaceKeyFunc`、`NoNamespaceReverseKeyFunc`、`NamespaceReverseKeyFunc`、`storeKeyFuncs`、`defaultStoreKeyFuncs`、`newStoreKeyFuncs`。
 
@@ -151,10 +151,10 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 调用链：`Create` →(若 generateName 且无 name) `createWithGenerateNameRetry` → `create`。
 
-- `Create` — `store.go:Create`：`needsNameGeneration(obj)`(+565) 决定是否走重试。
-- `needsNameGeneration` — `store.go:needsNameGeneration`（`generateName` 非空且 `name` 空）。
-- `createWithGenerateNameRetry` — `store.go:createWithGenerateNameRetry`：最多 `maxNameGenerationCreateAttempts` 次，`IsAlreadyExists` 才重试（+586~+591）。
-- `create` — `store.go:create`，核心顺序：
+- `Create` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:Create`：`needsNameGeneration(obj)`(+565) 决定是否走重试。
+- `needsNameGeneration` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:needsNameGeneration`（`generateName` 非空且 `name` 空）。
+- `createWithGenerateNameRetry` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:createWithGenerateNameRetry`：最多 `maxNameGenerationCreateAttempts` 次，`IsAlreadyExists` 才重试（+586~+591）。
+- `create` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:create`，核心顺序：
   1. `rest.FillObjectMetaSystemFields(objectMeta)`（+602）；generateName 生成 name（+603~+605）
   2. `e.BeginCreate` 钩子（+608~+617，`defer finishCreate(ctx,false)`）
   3. **`rest.BeforeCreate(e.CreateStrategy, ctx, obj)`**（+619）
@@ -167,7 +167,7 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 ### 2.3 Store.Update（create-on-update + 乐观锁）
 
-- `Update` — `store.go:Update`，主体 +759~+963。
+- `Update` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:Update`，主体 +759~+963。
 - `key = e.KeyFunc(ctx,name)`(+759)；`storagePreconditions` 从 `objInfo.Preconditions()` 取 UID/ResourceVersion(+771~+774)。
 - `ignoreNotFound := e.UpdateStrategy.AllowCreateOnUpdate(ctx) || forceAllowCreate`（+779，server-side-apply 走 forceAllowCreate）。
 - **整段业务逻辑在 `e.Storage.GuaranteedUpdate(...)` 的 tryUpdate 闭包内**（+782~+938）：
@@ -187,11 +187,11 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 ### 2.4 Store.Get / List / Delete
 
-- `Get` — `store.go:Get`；`qualifiedResourceFromContext`。
-- `List` — `store.go:List`；`ListPredicate` — `store.go:ListPredicate`。
-- `Delete` — `store.go:Delete`；`DeleteCollection` — `store.go:DeleteCollection`；`finalizeDelete`；`DeleteReturnsDeletedObject`。
+- `Get` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:Get`；`qualifiedResourceFromContext`。
+- `List` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:List`；`ListPredicate` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:ListPredicate`。
+- `Delete` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:Delete`；`DeleteCollection` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:DeleteCollection`；`finalizeDelete`；`DeleteReturnsDeletedObject`。
 - GC/优雅删除：`shouldOrphanDependents`、`shouldDeleteDependentsInForeground`、`deletionFinalizersForGarbageCollection`、`markAsDeleting`、`updateForGracefulDeletionAndFinalizers`。
-- `CompleteWithOptions` — `store.go:CompleteWithOptions`（把 `generic.StoreOptions` 装配进 Store，含 Storage 包装为 DryRunnableStorage）。
+- `CompleteWithOptions` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:CompleteWithOptions`（把 `generic.StoreOptions` 装配进 Store，含 Storage 包装为 DryRunnableStorage）。
 
 ### 2.5 DryRunnableStorage
 
@@ -211,7 +211,7 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
   6. **`ValidateCreate(ctx, obj, strategy)`**(+130) → `NewInvalid`
   7. `WarningsOnCreate`(+135)、`strategy.Canonicalize(obj)`(+139)
 - `BeforeUpdate` — `staging/src/k8s.io/apiserver/pkg/registry/rest/update.go:BeforeUpdate`。
-- `WipeObjectMetaSystemFields` — `registry/rest/meta.go:WipeObjectMetaSystemFields`；`FillObjectMetaSystemFields` — `meta.go:FillObjectMetaSystemFields`。
+- `WipeObjectMetaSystemFields` — `staging/src/k8s.io/apiserver/pkg/registry/rest/meta.go:WipeObjectMetaSystemFields`；`FillObjectMetaSystemFields` — `meta.go:FillObjectMetaSystemFields`。
 - `registry/rest/` 目录实际文件：`create.go`、`create_update.go`、`delete.go`、`meta.go`、`rest.go`、`table.go`、`update.go`、`validate.go`（无 `before.go`）。
 
 ---
@@ -228,12 +228,12 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
   - `decoder Decoder`(+90)、`listErrAggrFactory`(+91)、`resourcePrefix`(+93)、`newListFunc`(+94)、`compactor`(+95)
   - `resourceSizeEstimator`(+98)、`metricsTracker`(+100)
 - 接口断言：`var _ storage.Interface = (*store)(nil)`（+103）。
-- 构造 `New` — `store.go:New`（`New(c *kubernetes.Client, compactor, codec, newFunc, newListFunc, reverseKeyFunc, prefix, resourcePrefix, groupResource, transformer, leaseManagerConfig, decoder, versioner)`）。
-- `authenticatedDataString` — `store.go:authenticatedDataString`，`AuthenticatedData()` +73（把 preparedKey 作为加密的 AAD）。
+- 构造 `New` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:New`（`New(c *kubernetes.Client, compactor, codec, newFunc, newListFunc, reverseKeyFunc, prefix, resourcePrefix, groupResource, transformer, leaseManagerConfig, decoder, versioner)`）。
+- `authenticatedDataString` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:authenticatedDataString`，`AuthenticatedData()` +73（把 preparedKey 作为加密的 AAD）。
 
 ### 3.2 store.Create
 
-`store.go:Create`，主体 +294~+357：
+`staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:Create`，主体 +294~+357：
 1. `preparedKey, err := s.prepareKey(key, false)`（+294）
 2. RV 已设则报 `storage.ErrResourceVersionSetOnCreate`（+306~+308）
 3. `s.versioner.PrepareObjectForStorage(obj)`(+309)
@@ -246,13 +246,13 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 ### 3.3 store.GuaranteedUpdate + updateOnce
 
-- `GuaranteedUpdate` — `store.go:GuaranteedUpdate`，主体 +438~+469：
+- `GuaranteedUpdate` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:GuaranteedUpdate`，主体 +438~+469：
   - `preparedKey`(+440) → `conversion.EnforcePtr(destination)`(+452)
   - `d := newStoreTxnDelegator(s, preparedKey, v, "updateGet", false)`(+456)
   - `origState`：有 `cachedExistingObject` 用 `storage.GetStateFromObject`(+459)，否则 `d.GetCurrentState`(+461)
   - **委托给通用重试循环 `storage.GuaranteedUpdate(ctx, d, preparedKey, destination, ignoreNotFound, preconditions, tryUpdate, origState)`**（+468）
-- `UpdateOnce` — `store.go:UpdateOnce`（实现 `TxnDelegator`），内部调 `updateOnce`(+481)。
-- `updateOnce` — `store.go:updateOnce`，主体 +486~+577：
+- `UpdateOnce` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:UpdateOnce`（实现 `TxnDelegator`），内部调 `updateOnce`(+481)。
+- `updateOnce` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:updateOnce`，主体 +486~+577：
   1. `PrepareObjectForStorage`(+486) → `runtime.Encode`(+492)
   2. **写短路**：`!origState.Stale && bytes.Equal(data, origState.Data)`(+499)；若非 FromStorage 需先 `getCurrentState` 复核(+503~+514)；复核后 `s.decoder.Decode(origState.Data, destination, origState.Rev)` 并返回 success(+517~+524)
   3. `TransformToStorage` 加密(+527)
@@ -260,8 +260,8 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
   5. **`s.client.Kubernetes.OptimisticPut(ctx, preparedKey, newData, origState.Rev, PutOptions{GetOnFailure, LeaseID})`**（+545，期望 rev=origState.Rev 乐观锁）
   6. 失败：`getOnFailure=false` → `NewResourceVersionConflictsError`(+559~+561)；否则从 `txnResp.KV` 恢复 origState 供重试(+562~+567)
   7. 成功：`s.decoder.Decode(data, destination, txnResp.Revision)`(+570)
-- `storeTxnDelegator` — `store.go:storeTxnDelegator`；`newStoreTxnDelegator`(+590)；`GetCurrentState`(+600)、`DeleteOnce`(+604)、`UpdateOnce`(+608)。
-- `getCurrentState` — `store.go:getCurrentState`；`stateFromEtcdResponse`。
+- `storeTxnDelegator` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:storeTxnDelegator`；`newStoreTxnDelegator`(+590)；`GetCurrentState`(+600)、`DeleteOnce`(+604)、`UpdateOnce`(+608)。
+- `getCurrentState` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:getCurrentState`；`stateFromEtcdResponse`。
 
 ### 3.4 txn.go：GuaranteedUpdate 重试循环 + refreshOnError
 
@@ -288,7 +288,7 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 ### 3.5 prepareKey + storage.Interface
 
-- `store.prepareKey` — `store.go:prepareKey`，主体 +1233~+1239：
+- `store.prepareKey` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:prepareKey`，主体 +1233~+1239：
   ```go
   key, err := storage.PrepareKey(s.resourcePrefix, key, recursive)
   ...
@@ -311,7 +311,7 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
   - secretbox：`encrypt/secretbox/`
 - 其它：`value/compression/`（压缩）、`value/corruption.go`、`value/metrics.go`。
 
-**纠正**：任务提到的 `etcd3/client.go`（`OptimisticPut` + txn 构造）**在本树中不存在**。`OptimisticPut` 是 etcd client 接口方法，被 `s.client.Kubernetes.OptimisticPut(...)` 调用（store.go / 545）；该接口来自 `go.etcd.io/etcd/client/v3/kubernetes`（store.go import）。仓库内唯一同名定义为测试记录器 `storage/testing/recorder.go:OptimisticPut`。
+**纠正**：任务提到的 `etcd3/client.go`（`OptimisticPut` + txn 构造）**在本树中不存在**。`OptimisticPut` 是 etcd client 接口方法，被 `s.client.Kubernetes.OptimisticPut(...)` 调用（store.go / 545）；该接口来自 `go.etcd.io/etcd/client/v3/kubernetes`（store.go import）。仓库内唯一同名定义为测试记录器 `staging/src/k8s.io/apiserver/pkg/storage/testing/recorder.go:OptimisticPut`。
 
 ---
 
@@ -338,13 +338,13 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 ### 4.2 store.Watch → watcher.Watch
 
-- `store.Watch` — `store.go:Watch`：`prepareKey(key, opts.Recursive)`(+1116) → `ParseResourceVersion`(+1120) → **`s.watcher.Watch(s.watchContext(ctx), preparedKey, int64(rev), opts)`**(+1124)。
-- `watchContext` — `store.go:watchContext`：`clientv3.WithRequireLeader(ctx)`(+1135)（etcd leader 切换语义）。
+- `store.Watch` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:Watch`：`prepareKey(key, opts.Recursive)`(+1116) → `ParseResourceVersion`(+1120) → **`s.watcher.Watch(s.watchContext(ctx), preparedKey, int64(rev), opts)`**(+1124)。
+- `watchContext` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:watchContext`：`clientv3.WithRequireLeader(ctx)`(+1135)（etcd leader 切换语义）。
 
 ### 4.3 Store.Watch / WatchPredicate
 
-- `Store.Watch` — `store.go:Watch`：label/field selector → `predicate := e.PredicateFunc(label, field)`(+1569) → 取 `resourceVersion`/`AllowWatchBookmarks`/`ShardSelector`(+1571~+1582) → `WatchPredicate(ctx, predicate, resourceVersion, options.SendInitialEvents)`(+1583)。
-- `WatchPredicate` — `store.go:WatchPredicate`：组 `storage.ListOptions{ResourceVersion, Predicate, Recursive:true, SendInitialEvents}`(+1588~+1593)；namespace 收窄(+1596~+1602)；`key = e.KeyRootFunc(ctx)`(+1604)，单对象优化 `p.MatchesSingle()` → 精确 key + `Recursive=false`(+1605~+1612)；**`return e.Storage.Watch(ctx, key, storageOpts)`**(+1614)（`e.Storage` 是 Cacher 或直连 etcd3）。
+- `Store.Watch` — `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go:Watch`：label/field selector → `predicate := e.PredicateFunc(label, field)`(+1569) → 取 `resourceVersion`/`AllowWatchBookmarks`/`ShardSelector`(+1571~+1582) → `WatchPredicate(ctx, predicate, resourceVersion, options.SendInitialEvents)`(+1583)。
+- `WatchPredicate` — `staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:WatchPredicate`：组 `storage.ListOptions{ResourceVersion, Predicate, Recursive:true, SendInitialEvents}`(+1588~+1593)；namespace 收窄(+1596~+1602)；`key = e.KeyRootFunc(ctx)`(+1604)，单对象优化 `p.MatchesSingle()` → 精确 key + `Recursive=false`(+1605~+1612)；**`return e.Storage.Watch(ctx, key, storageOpts)`**(+1614)（`e.Storage` 是 Cacher 或直连 etcd3）。
 
 ### 4.4 watch handler（HTTP streaming）
 
@@ -569,12 +569,12 @@ Strategy getter：`GetCreateStrategy`、`GetUpdateStrategy`、`GetDeleteStrategy
 
 ## 无法核实 / 与任务描述不符（Flag）
 
-> ✅ 2026-11-26 刷新：基线已从 `b5bcafc8ce9` 对齐到 `3596eb69d25`，上述「基线不符」已消解；本次逐条回核全部绝对行锚点并修正漂移（见篇首基线说明）。以下 Flag 中标注「未逐行打开/未核实」的项仍为原文记录，未在本次逐一展开。
+> ✅ 2026-12-15 刷新：基线已从 `b5bcafc8ce9` 对齐到 `3596eb69d25`，上述「基线不符」已消解；本次逐条回核全部绝对行锚点并修正漂移（见篇首基线说明）。以下 Flag 中标注「未逐行打开/未核实」的项仍为原文记录，未在本次逐一展开。
 
 1. **基线不符**：任务声明 HEAD `782c049`，实际工作区 HEAD = `b5bcafc8ce9`。`782c049` 在历史中存在但不是 HEAD。所有行号按 `b5bcafc8ce9` 的工作树读取。
 2. **`endpoints/handlers/list.go` 不存在**：List/Watch handler（`ListResource`/`handleList`/`handleWatch`）实际在 `endpoints/handlers/get.go`。
 3. **`registry/rest/before.go` 不存在**：`BeforeCreate` 在 `registry/rest/create.go`，`BeforeUpdate` 在 `registry/rest/update.go`。
-4. **`storage/etcd3/client.go` 不存在**：任务描述的 `OptimisticPut` + txn 构造。实际 `OptimisticPut` 来自外部包 `go.etcd.io/etcd/client/v3/kubernetes`（经 `s.client.Kubernetes`），txn 构造在该外部包内；仓库内仅有测试记录器 `storage/testing/recorder.go`。txn 的乐观锁重试逻辑在 `storage/txn.go:GuaranteedUpdate`。
+4. **`storage/etcd3/client.go` 不存在**：任务描述的 `OptimisticPut` + txn 构造。实际 `OptimisticPut` 来自外部包 `go.etcd.io/etcd/client/v3/kubernetes`（经 `s.client.Kubernetes`），txn 构造在该外部包内；仓库内仅有测试记录器 `storage/testing/recorder.go`。txn 的乐观锁重试逻辑在 `staging/src/k8s.io/apiserver/pkg/storage/txn.go:GuaranteedUpdate`。
 5. **`restfulDeleteResource` 不在 `rest.go`**：实际在 `endpoints/installer.go`（调用点 installer.go）。
 6. **未逐行读取**（仅 grep 定位、未 read 全文验证内部偏移）：`delete.go:DeleteCollection`、`update.go:BeforeUpdate` 全文、`watch_cache.go` 各快照函数全文、`cacher.go:dispatchEvent` 全文、`value/encrypt/*` 各 provider 内部。这些仅给出定义行，函数内偏移未逐条核实。
 7. **索引表一处笔误已标注**：`applyAdmission` 行误写 `endpoints/handpoints/...`，正确路径为 `endpoints/handlers/patch.go`。

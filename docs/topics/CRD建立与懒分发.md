@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 **CRD（apiextensions-apiserver）** 的动态注册与**懒分发**讲透：crdHandler 懒安装、请求时构造 serving info、establish 控制器、CRD 清理 finalizer。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上复核。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `r.getOrCreateServingInfoFor+0`。
 >
@@ -73,7 +73,7 @@ s.GenericAPIServer.Handler.NonGoRestfulMux.Handle("/apis", crdHandler)   staging
 ServeHTTP(w, req)                                    r.ServeHTTP+0
 ├── 解析 RequestInfo（group/version/resource）
 ├── crdLister.Get(name) 找 CRD
-│     └── 未命中 → delegate.ServeHTTP（404）
+│     └── 未命中 → delegate.ServeHTTP  → 404  `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/customresource_handler.go#(*crdHandler).ServeHTTP+31`（定义行 :229）
 ├── 版本未 served / scope 不符 → delegate
 └── getOrCreateServingInfoFor(uid, name)            r.getOrCreateServingInfoFor+0
      └── serveResource(...)                          r.serveResource+0
@@ -210,7 +210,7 @@ versionDiscoveryHandler.ServeHTTP+0
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在 HEAD `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上复核：
+本专题所有「符号+偏移」均在 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上复核：
 - `CustomResourceDefinitions`（`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/apiserver.go` · `CustomResourceDefinitions` `+0`）、`c.New`（同文件 · `c.New` `+80`，crdHandler 注册 `/apis`）
 - `crdHandler`（`customresource_handler.go` · `crdHandler` `+0`）、`crdInfo`（同文件 `crdInfo` `+0`）、`r.ServeHTTP`（`r.ServeHTTP` `+0`）、`r.serveResource`（`r.serveResource` `+0`）、`r.getOrCreateServingInfoFor`（`r.getOrCreateServingInfoFor` `+0`，缓存 Load `+13`、Store `+30`）
 - `NewStorage`（`staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go` · `NewStorage` `+0`）、`REST`（同文件 · `REST` `+0`）

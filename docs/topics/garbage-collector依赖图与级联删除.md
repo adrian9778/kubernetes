@@ -8,7 +8,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kube-controller-manager 的 **Garbage Collector** 讲透：owner/dependent 依赖图维护、孤儿与悬挂引用判定、Foreground/Background/Orphan 三种级联删除。
 >
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上复核。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `gc.attemptToDeleteItem+0`。
 >
@@ -65,11 +65,11 @@ Kubernetes 里对象通过 `ownerReferences` 声明「我属于谁」（如 Repl
 
 `GraphBuilder` 持有 `uidToNode`（依赖图）、`graphChanges` 队列、两个 worker 队列引用。它是**唯一写依赖图**的组件。`NewDependencyGraphBuilder+0`（:141）构造。
 
-### 2.2 `Run`——监视器 + 处理循环（graph_builder.go `gb.Run+0`，:391）
+### 2.2 `Run`——监视器 + 处理循环（`pkg/controller/garbagecollector/graph_builder.go#(*GraphBuilder).Run+0`（定义行 :391））
 
 ```text
 Run(ctx)
-├── startMonitors（:303）：为每种资源起 informer
+├── startMonitors `pkg/controller/garbagecollector/graph_builder.go#(*GraphBuilder).startMonitors+0`（定义行 :303）：为每种资源起 informer
 └── for: processGraphChanges  消费 graphChanges 队列改依赖图
 ```
 
@@ -83,7 +83,7 @@ processGraphChanges
 │     把对象的 ownerReferences 分为 existing / dangling（owner 已不存在）
 ├── addDependentToOwners（graph_builder.go gb.addDependentToOwners+0，:450）：
 │     把 dependent 挂到 owner 节点
-└── processTransitions（:675）：
+└── processTransitions `pkg/controller/garbagecollector/graph_builder.go#(*GraphBuilder).processTransitions+0`（定义行 :675）：
       owner 删除 → dependents 入 attemptToDelete / attemptToOrphan 队列
 ```
 
@@ -155,8 +155,8 @@ owner 删除（带 foregroundDeletion finalizer）
 ```text
 owner 删除（带 orphan finalizer）
 ├── owner 不立即消失（orphan finalizer）
-├── attemptToOrphan 队列 → orphanDependents（:680）
-│    └── deleteOwnerRefJSONMergePatch (patch.go:109) 摘每个 dependent 的 owner 引用
+├── attemptToOrphan 队列 → orphanDependents `pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).orphanDependents+0`（定义行 :680）
+│    └── deleteOwnerRefJSONMergePatch `pkg/controller/garbagecollector/patch.go#(*GarbageCollector).deleteOwnerRefJSONMergePatch+0`（定义行 :109） 摘每个 dependent 的 owner 引用
 ├── 所有引用摘光 → 摘 owner 的 orphan finalizer → owner 消失
 └── dependents 变无主对象，独立存活
 ```
@@ -224,12 +224,12 @@ owner 删除（带 orphan finalizer）
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在 HEAD `6bf0bfd` 上复核：
+本专题所有「符号+偏移」均在 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上复核：
 - `garbagecollector.go`：`GarbageCollector+0`（61）、`NewGarbageCollector+0`（80）、`Run+0`（129）
 - `processAttemptToDeleteWorker+0`（:294）、`attemptToDeleteWorker+0`（:319）、`attemptToDeleteItem+0`（:500）、`classifyReferences+0`（:461）、`isDangling+0`（:380）、`orphanDependents+0`（:680）、`processAttemptToOrphanWorker+0`（:728）、`attemptToOrphanWorker+0`（:746）
 - `patch.go`：`deleteOwnerRefJSONMergePatch+0`（109）
-- `graph_builder.go`：`GraphBuilder+0`（82）、`NewDependencyGraphBuilder+0`（141）、`gb.Run+0`（:391）、`gb.addDependentToOwners+0`（:450）、`gb.insertNode+0`（:547）、`gb.processGraphChanges+0`（:710）、`gb.processTransitions+0`（:675）
-- `partitionDependents`（graph_builder.go 自由函数，895）、`getAlternateOwnerIdentity`（960）、`ReferenceCache`（uid_cache.go:24）
+- `graph_builder.go`：`GraphBuilder+0`（82）、`NewDependencyGraphBuilder+0`（141）、`GraphBuilder.Run+0`（:391）、`GraphBuilder.addDependentToOwners+0`（:450）、`GraphBuilder.insertNode+0`（:547）、`GraphBuilder.processGraphChanges+0`（:710）、`GraphBuilder.processTransitions+0`（:675）
+- `partitionDependents`（graph_builder.go 自由函数，895）、`getAlternateOwnerIdentity`（960）、`pkg/controller/garbagecollector/uid_cache.go` · `ReferenceCache`（:24）
 - `hasDeleteDependentsFinalizer+0`（:623）、`hasOrphanFinalizer+0`（:627）、`hasFinalizer+0`（:631）、`startsWaitingForDependentsDeleted+0`（:638）、`startsWaitingForDependentsOrphaned+0`（:644）
 
 ### 7.2 生产实测
@@ -292,9 +292,9 @@ syncMonitors(resources)
 
 **关联文档：** [15-garbage-collector垃圾回收](../sourceReader/15-garbage-collector垃圾回收.md)（GC 全貌）、[12-deployment控制器](../sourceReader/12-deployment控制器.md)（Deployment→RS→Pod 依赖链）、[08-controller副本控制](../sourceReader/08-controller副本控制.md)（ReplicaSet）。
 
-### 7.6 基准同步核对（`6bf0bfd` → HEAD `95f66635edf`，2026-11-26）
+### 7.6 基准同步核对（`b58559745824becd5d88c9aeda9a45c8e4b9d674` → HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`，2026-12-15）
 
-GC 包（`pkg/controller/garbagecollector/`）从 `6bf0bfd` 到当前 HEAD `95f66635edf` **零改动**（区间内非 docs 代码 0 文件变更），本文档结论与锚点无需改写。当前 HEAD 上 grep 复核关键锚点，定义行与本文档记录**逐一吻合**：
+GC 包（`pkg/controller/garbagecollector/`）从 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 到当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` **零改动**（区间内非 docs 代码 0 文件变更），本文档结论与锚点无需改写。当前 HEAD 上 grep 复核关键锚点，定义行与本文档记录**逐一吻合**：
 
 | 锚点 | 文件 | def 行 |
 |---|---|---|

@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 DaemonSet 控制器讲透：**节点-Pod 一一对应**、节点准入判定、节点亲和性注入、surge 滚动更新。
 >
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区仅 `.codegraph/` 未跟踪），Go 1.27.4。全部锚点在当前 HEAD 复核（区间 `6bf0bfd..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/daemon/`。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/daemon/`。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `dsc.syncDaemonSet+0`。
 >
@@ -217,8 +217,8 @@ updatedDesiredNodeCounts(ctx, ds, nodeList, nodeToDaemonPods)     dsc.updatedDes
 
 ### 7.1 代码回核
 
-本专题所有「符号+偏移」均在当前 HEAD `95f66635edf` 复核：
-- `NewDaemonSetsController+0`、`dsc.Run+0`、`dsc.processNextWorkItem+0`
+本专题所有「符号+偏移」均在当前 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 复核：
+- `NewDaemonSetsController+0`、`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).Run+0`（定义行 :359）、`pkg/controller/daemon/daemon_controller.go#(*DaemonSetsController).processNextWorkItem+0`（定义行 :401）
 - `daemon_controller.go`：`dsc.getNodesToDaemonPods+0`、`dsc.podsShouldBeOnNode+0`、`nodeShouldRunDaemonPod+0`（包级）、`dsc.updateDaemonSet+0`、`dsc.manage+0`、`dsc.syncNodes+0`、`dsc.syncDaemonSet+0`
 - `util/daemonset_util.go`：`ReplaceDaemonSetPodNodeNameNodeAffinity+0`
 - `update.go`：`dsc.rollingUpdate+0`、`dsc.updatedDesiredNodeCounts+0`、`dsc.constructHistory+0`、`dsc.snapshot+0`、`dsc.cleanupHistory+0`
@@ -264,9 +264,9 @@ updateDaemonSet(ctx, ds, nodeList, hash, key, old)
 - 改亲和注入 → `ReplaceDaemonSetPodNodeNameNodeAffinity`，同步 §4.3。
 - 改 surge → `rollingUpdate`/`updatedDesiredNodeCounts`，同步 §5。
 
-### 7.5 基准同步核对（782c049 → 6bf0bfd5）
+### 7.5 基准同步核对（782c049 → `b58559745824becd5d88c9aeda9a45c8e4b9d674`）
 
-`782c049..6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 抽查结论：**本专题锚点零漂移**，仅更新头部基准，未改写任何符号锚点。
+`782c049..`b58559745824becd5d88c9aeda9a45c8e4b9d674` 抽查结论：**本专题锚点零漂移**，仅更新头部基准，未改写任何符号锚点。
 
 | 核对项 | 结果 |
 |---|---|

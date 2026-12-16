@@ -4,9 +4,9 @@
 
 > **层级**：跨篇机制纵深专题——把 **kube-aggregator 的代理转发**讲透：`proxyHandler.ServeHTTP` 全流程（APIService 解析 → 早退守卫 → 后端 endpoint 解析 → 请求改写 → transport 构建 → UpgradeAware 转发 → 错误处理）。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上复核。
 >
-> **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `r.ServeHTTP+0`。
+> **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#(*proxyHandler).ServeHTTP+0`（定义行 :107）。
 >
 > **事实红线**：生产实测与代码推断分开标注；未实测项标 `[待运行验证]`。
 >
@@ -55,14 +55,14 @@
 
 持有 `localDelegate`（:53，本地 APIService 委托）、`handlingInfo`（atomic.Value，按 APIService 缓存）、`serviceResolver`、`proxyTransportDial` 等。
 
-### 2.2 `proxyHandlingInfo`（:71）——单个 APIService 的运行态
+### 2.2 `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+0`（定义行 :71）——单个 APIService 的运行态
 
 | 字段 | 作用 |
 |---|---|
-| `local`（:73） | APIService 是否本地满足（无后端 Service） |
-| `transportBuildingError`（:81） | transport 构建错误 |
-| `proxyRoundTripper`（:83） | 可复用的 transport（不随请求变） |
-| `serviceAvailable`（:88） | APIService 后端是否可用 |
+| `local` `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+2`（定义行 :71） | APIService 是否本地满足（无后端 Service） |
+| `transportBuildingError` `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+10`（定义行 :71） | transport 构建错误 |
+| `proxyRoundTripper` `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+12`（定义行 :71） | 可复用的 transport（不随请求变） |
+| `serviceAvailable` `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+18`（定义行 :71） | APIService 后端是否可用 |
 | `serviceNamespace/Name/Port` | 后端 Service 定位 |
 
 ### 2.3 transport 构建（`BuildTransportConfig`）
@@ -125,7 +125,7 @@ ServeHTTP(w, req)                                          r.ServeHTTP+0
 GET /apis/custom.metrics.k8s.io/v1beta1/...
 └── aggregator 路由匹配 APIService → proxyHandler.ServeHTTP（`staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go` · `proxyHandler.ServeHTTP` `+0`）
      ├── 守卫 1-5（local/不可用/transport 错/缺用户 → 早退）
-     ├── ResolveEndpoint（`staging/src/k8s.io/kube-aggregator/pkg/apiserver/resolvers.go` · `r.ResolveEndpoint` `+0`，`aggregatorEndpointRouting`/`aggregatorClusterRouting` 各一份）→ 后端 Service Host
+     ├── ResolveEndpoint（`staging/src/k8s.io/kube-aggregator/pkg/apiserver/resolvers.go` · `aggregatorEndpointRouting.ResolveEndpoint` `+0`；`aggregatorClusterRouting.ResolveEndpoint` `+0` 同构，二者各一份）→ 后端 Service Host
      ├── 构造 location（https + Host + 原 Path/Query）
      ├── NewRequestForProxy 改写请求
      ├── NewAuthProxyRoundTripper 注入原始用户身份
@@ -139,10 +139,10 @@ GET /apis/custom.metrics.k8s.io/v1beta1/...
 
 | 保证 | 锚点 | 为什么必须保持 |
 |---|---|---|
-| local/远程分流 | `r.ServeHTTP+0`（守卫 1-2） | 本地 APIService 不该代理 |
-| 后端不可用早退 | 守卫 3（503） | 避免转发到无响应后端 |
+| local/远程分流 | `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#(*proxyHandler).ServeHTTP+0`（定义行 :107；守卫 1-2） | 本地 APIService 不该代理 |
+| 后端不可用早退 | 守卫 3：`staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#(*proxyHandler).ServeHTTP+16`（定义行 :107）→ 503 | 避免转发到无响应后端 |
 | 用户身份透传 | `NewAuthProxyRoundTripper` | 后端看到真实用户（RBAC 正确） |
-| transport 复用 | `proxyHandlingInfo.proxyRoundTripper`（:83） | 不每次重建 TLS 连接 |
+| transport 复用 | `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+12`（定义行 :71）=第 83 行 | 不每次重建 TLS 连接 |
 | 协议升级支持 | `NewUpgradeAwareHandler` | WebSocket/watch 等 upgrade 场景 |
 
 ---
@@ -162,10 +162,10 @@ AddAPIService(apiService)
 
 **`serviceAvailable` 门控（`handler_proxy.go`）**——这是「聚合 API 能不能转发」的开关：
 ```text
-proxyHandlingInfo.serviceAvailable（字段 :89）
+proxyHandlingInfo.serviceAvailable `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#proxyHandlingInfo+18`（定义行 :71）
   ← newProxyHandler 初始化 :235
       = apiregistrationv1apihelper.IsAPIServiceConditionTrue(apiService, Available)
-  ← 运行期 setServiceAvailable()+0（:209）置 true（不 thread-safe，仅控制循环调）
+  ← 运行期 setServiceAvailable+0 `staging/src/k8s.io/kube-aggregator/pkg/apiserver/handler_proxy.go#(*proxyHandler).setServiceAvailable+0`（定义行 :209）——置 true（不 thread-safe，仅控制循环调）
 ServeHTTP 早退守卫 :123：if !handlingInfo.serviceAvailable → 503（不转发）
 ```
 - **判据是 APIService 对象的 `Available` condition**，而该 condition 由 AvailableConditionController 依据**聚合服务的 endpoint 是否就绪**来更新（`apiserver.go` · `CreateAggregatorConfig`/Server 初始化处，可用 `DisableRemoteAvailableConditionController` 关掉）。endpoint 没有 ready → condition=False → `serviceAvailable=false` → 请求直接 503，不打到后端。
@@ -180,7 +180,7 @@ ServeHTTP 早退守卫 :123：if !handlingInfo.serviceAvailable → 503（不转
 
 ### 6.1 代码回核
 
-本专题所有「符号+偏移」均在 adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上复核：
+本专题所有「符号+偏移」均在 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上复核：
 - `proxyHandler`+0、`localDelegate`+0（proxyHandler 字段）、`proxyHandlingInfo`+0（local :73 / transportBuildingError :81 / proxyRoundTripper :83 / serviceAvailable :88 为其字段）
 - handler_proxy.go：`proxyError`+0、`proxyHandler.ServeHTTP`+0、`responder.Object`+0、`responder.Error`+0、`proxyHandler.setServiceAvailable`+0、`proxyHandler.updateAPIService`+0
 - resolvers.go：`ResolveEndpoint`+0（`aggregatorEndpointRouting` 与 `aggregatorClusterRouting` 两个 receiver 各一份）

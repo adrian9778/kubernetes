@@ -8,7 +8,7 @@
 >
 > **事实红线**：环境相关行为（端口、context 名、版本）以本机实际为准。**本文凡涉及 apiserver 地址，一律从 kubeconfig 动态读，不写死端口**（新版端口是随机的）。未实测项标 `[待运行验证]`。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。本篇为**实操专题**，正文不含源码锚点（无 `.go` 文件/符号/行号引用），内容锚定 Docker Desktop 的产品行为与 kubectl 用法，不随 K8s 代码漂移。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。本篇为**实操专题**，正文不含源码锚点（无 `.go` 文件/符号/行号引用），内容锚定 Docker Desktop 的产品行为与 kubectl 用法，不随 K8s 代码漂移。
 
 ---
 
@@ -420,7 +420,7 @@ Docker Desktop 的网络代理/端口映射
 
 两种形态通用的部分（context `docker-desktop`、NodePort/LoadBalancer 绑 localhost、凭证全自动、apiserver 只监听 127.0.0.1）一致。**本机实际版本/端口/网段一律以 `kubectl config view --raw -o jsonpath='{.clusters[0].cluster.server}'`、`kubectl get nodes`、`kubectl version` 实际输出为准**。
 
-**本次基准核对（adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`）**：本篇正文为实操内容，**零源码引用**（引用校验工具报 0 条引用，无 ✗），故无源码锚点需迁移；引用的 apiserver 侧行为（`--bind-address`、`/version`、RBAC/ServiceAccount token、NodePort）均为稳定通用语义，本次未发现随代码漂移的事实，除头部基准外不作改动。文中节点版本 `v1.36.1`、端口 `58087` 为**当时实测值**，仅作形态判别示例，不代表当前 Docker Desktop 默认版本。
+**本次基准核对（`b58559745824becd5d88c9aeda9a45c8e4b9d674`）**：本篇正文为实操内容，**零源码引用**（引用校验工具报 0 条引用，无 ✗），故无源码锚点需迁移；引用的 apiserver 侧行为（`--bind-address`、`/version`、RBAC/ServiceAccount token、NodePort）均为稳定通用语义，本次未发现随代码漂移的事实，除头部基准外不作改动。文中节点版本 `v1.36.1`、端口 `58087` 为**当时实测值**，仅作形态判别示例，不代表当前 Docker Desktop 默认版本。
 
 ### 4.2 官方参考链接
 

@@ -4,7 +4,7 @@
 
 > **层级**：第四层——函数级源码解析。
 > **范围**：进程启动、三层委托 server 构造、handler 中间件链、HTTP 分流（director）、RESTStorage 到 go-restful 路由的生成。
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。旧基准 `8893923938…`（2026-11-18 master）→ 本版漂移区间内 apiserver 启动/路由链符号定义行零变化（抽查结论见 §6.5）。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。旧基准 `8893923938…`（2026-11-18 master）→ 本版漂移区间内 apiserver 启动/路由链符号定义行零变化（抽查结论见 §6.5）。
 > **锚点记法**：源码引用用「符号 + 偏移」；函数定义行 = `+0`，其余为相对定义行的偏移。
 
 ## 1. 生产视角
@@ -38,6 +38,19 @@ director.ServeHTTP（按已注册 webservice 分流）
 ### 1.3 可见结果（本次范围）
 
 本层负责「把进程拉起来、把 RESTStorage 变成可响应的 HTTP 路由」；具体的对象编解码、etcd 读写、admission、watch 推送不在本层，见 06。
+
+### 1.4 监听器的两个 header 上限（拒绝「小 header 洪水」又容得下上千身份组）
+
+`staging/src/k8s.io/apiserver/pkg/server/secure_serving.go#(*SecureServingInfo).Serve+0`（定义行 :162）与 `staging/src/k8s.io/apiserver/pkg/server/deprecated_insecure_serving.go#(*DeprecatedInsecureServingInfo).Serve+0`（定义行 :43）在构造 `http.Server` 时各设一个 header 上限：
+
+| 上限 | 值 | 约束的是什么 | 取值理由 |
+|---|---|---|---|
+| `MaxHeaderBytes` | 1 MiB（Go 默认） | header **总字节数** | 挡住把总字节撑爆的洪水 |
+| `MaxHeaderValueCount` | `staging/src/k8s.io/apiserver/pkg/server/secure_serving.go#maxHeaderValueCount+0`（定义行 :45）= `16384` | header **值的个数** | 注释原文：「1 MiB MaxHeaderBytes / 64 bytes per value (~16 for header and ~48 for value) bounds tiny-header floods while allowing thousands of identity groups sent one per header line」 |
+
+**为什么单靠 `MaxHeaderBytes` 不够**：一个 `Impersonate-Group: x` 这样的 header 只占几十字节，但可以写一万多行——总字节数离 1 MiB 还远，却已经让服务端分配了上万个字符串。加上「值个数」上限后，两种洪水（大 header、多 header）各自被封。反过来，上限取到 16384 是因为**身份组是按行逐条发送的**，组多的集群必须有足够余量。
+
+> 早先这个值靠 `setMaxHeaderValueCount(server)` 加两个带构建标签的文件（`header_value_count_go127.go` / `header_value_count_pre_go127.go`）按 Go 版本切换；现在 Go 1.27 已原生支持 `http.Server.MaxHeaderValueCount`，两个 shim 文件已删除，两处调用点直接赋常量。**改这个值只改 `maxHeaderValueCount` 一处**，别再去找 shim。
 
 ---
 
@@ -82,7 +95,7 @@ director.ServeHTTP（按已注册 webservice 分流）
 
 ### 函数：NewAPIServerCommand
 
-**源码：** `cmd/kube-apiserver/app/server.go` `NewAPIServerCommand` +0（:74）
+**源码：** `cmd/kube-apiserver/app/server.go#NewAPIServerCommand+0`（定义行 :74）
 **职责：** 从默认 options 构造 cobra 命令，注册 flags。
 **执行流程：**
 1. `options.NewServerRunOptions()`（+2）：默认选项
@@ -95,7 +108,7 @@ director.ServeHTTP（按已注册 webservice 分流）
 
 ### 函数：Run
 
-**源码：** `cmd/kube-apiserver/app/server.go` `Run` +0（:152）
+**源码：** `cmd/kube-apiserver/app/server.go#Run+0`（定义行 :152）
 **职责：** 端到端启动序列。
 **参数：** `ctx context.Context`、`opts options.CompletedOptions`。
 **返回值：** `error`。
@@ -112,7 +125,7 @@ director.ServeHTTP（按已注册 webservice 分流）
 
 ### 函数：CreateServerChain
 
-**源码：** `cmd/kube-apiserver/app/server.go` `CreateServerChain` +0（:189）
+**源码：** `cmd/kube-apiserver/app/server.go#CreateServerChain+0`（定义行 :189）
 **职责：** 按委托顺序构造三个 server。
 **参数：** `config CompletedConfig`。
 **返回值：** `(*aggregatorapiserver.APIAggregator, error)`。
@@ -129,7 +142,7 @@ CreateServerChain (+0)
 
 ### 函数：Config.New（controlplane 构造）
 
-**源码：** `pkg/controlplane/apiserver/server.go` `completedConfig.New` +0（:93）
+**源码：** `pkg/controlplane/apiserver/server.go#(*completedConfig).New+0`（定义行 :93）
 **职责：** 用 genericConfig 构造 KubeAPIServer 的 `*Server`；**本身不安装 API**，安装由 `(*Server).InstallAPIs` 完成。
 **参数：** `name string`、`delegationTarget genericapiserver.DelegationTarget`。
 **返回值：** `(*Server, error)`。
@@ -142,7 +155,7 @@ CreateServerChain (+0)
 
 ### 函数：(*Server).InstallAPIs
 
-**源码：** `pkg/controlplane/apiserver/apis.go` `(*Server).InstallAPIs` +0（:88）
+**源码：** `pkg/controlplane/apiserver/apis.go#(*Server).InstallAPIs+0`（定义行 :88）
 **语义修正：** 由包级函数改为**方法** `(s *Server) InstallAPIs(restStorageProviders ...RESTStorageProvider) error`。
 **参数：** 变长 `RESTStorageProvider`（含 core legacy、internal、authentication、authorization、certificates、coordination、rbac、svm、flowcontrol、admissionregistration、events）。
 **返回值：** `error`。
@@ -157,7 +170,7 @@ CreateServerChain (+0)
 
 ### 函数：(*legacyProvider).NewRESTStorage
 
-**源码：** `pkg/registry/core/rest/storage_core.go` `(*legacyProvider).NewRESTStorage` +0（:140）
+**源码：** `pkg/registry/core/rest/storage_core.go#(*legacyProvider).NewRESTStorage+0`（定义行 :140）
 **职责：** 构造核心 v1 全部资源的 RESTStorage。
 **参数：** `apiResourceConfigSource serverstorage.APIResourceConfigSource`、`restOptionsGetter generic.RESTOptionsGetter`。
 **返回值：** `(genericapiserver.APIGroupInfo, error)`。
@@ -173,7 +186,7 @@ CreateServerChain (+0)
 
 ### 函数：DefaultBuildHandlerChain
 
-**源码：** `[staging] apiserver/pkg/server/config.go` `DefaultBuildHandlerChain` +0（:1078）
+**源码：** `staging/src/k8s.io/apiserver/pkg/server/config.go#DefaultBuildHandlerChain+0`（定义行 :1078）
 **职责：** 返回包裹在 director 之外的完整中间件链。
 **参数：** `apiHandler http.Handler`（director）、`c *Config`。
 **返回值：** `http.Handler`。
@@ -229,7 +242,7 @@ DefaultBuildHandlerChain 只搭好 filter 顺序；本节下钻到「一次请�
   5. **认证成功后清理敏感头**：`req.Header.Del("Authorization")`（偏移：+39，凭证用后即弃）；`headerrequest.ClearAuthenticationHeaders`（偏移：+42）删除标准 front-proxy 头（`X-Remote-User/Uid/Group/Extra-`）及自定义 `requestHeaderConfig` 头（偏移：+52），防止伪造冒充。
   6. **HTTP/2 DoS 缓解**（偏移：+66 ～ +72，CVE-2023-44487 / CVE-2023-39325）：feature gate `UnauthenticatedHTTP2DOSMitigation` 开启且 HTTP/2 且匿名用户时，置 `Connection: close` 降级连接。
   7. **`req = req.WithContext(genericapirequest.WithUser(...))`**（偏移：+72）：把 `resp.User`（`user.Info`）写入 request context，供下游鉴权/审计使用 → 放行 `handler.ServeHTTP`。
-- 匿名判定 `isAnonymousUser`（+161）；`Unauthorized`（+128）用 `NegotiatedSerializer` 产出 401 响应体。
+- 匿名判定 `isAnonymousUser`（+161）；`Unauthorized`（+128）用 `NegotiatedSerializer` 产出 401 响应体。**注意响应体固定按 `metav1.Unversioned` 编码**（`ErrorNegotiated(..., metav1.Unversioned, w, req)`），不再用 `RequestInfo` 里的 `APIGroup`/`APIVersion` 构造 `schema.GroupVersion`——注释原文「Status is unversioned: the encoder must not depend on the group and version of the request path.」。同理 `request_deadline.go` 的 `failedErrorHandler`（定义行 :136）与 `util/notfoundhandler` 的 404 兜底（`(*Handler).ServeHTTP`，定义行 :44，两处 :53/:65）也都改成 `metav1.Unversioned`。
 
 #### 鉴权：WithAuthorization
 
@@ -266,7 +279,7 @@ DefaultBuildHandlerChain 只搭好 filter 顺序；本节下钻到「一次请�
 
 ### 函数：NewAPIServerHandler
 
-**源码：** `[staging] apiserver/pkg/server/handler.go` `NewAPIServerHandler` +0（:73）
+**源码：** `staging/src/k8s.io/apiserver/pkg/server/handler.go#NewAPIServerHandler+0`（定义行 :73）
 **职责：** 组装 HTTP 入口四件套。
 **参数：** `name string`、`s runtime.NegotiatedSerializer`、`handlerChainBuilder HandlerChainBuilderFn`、`notFoundHandler http.Handler`。
 **返回值：** `*APIServerHandler`。
@@ -278,7 +291,7 @@ DefaultBuildHandlerChain 只搭好 filter 顺序；本节下钻到「一次请�
 
 ### 函数：director.ServeHTTP
 
-**源码：** `[staging] apiserver/pkg/server/handler.go` `director.ServeHTTP` +0（:121）
+**源码：** `staging/src/k8s.io/apiserver/pkg/server/handler.go#director.ServeHTTP+0`（定义行 :121）
 **职责：** HTTP 分流。
 **接收者：** `d director`（值接收者）。
 **内部逻辑：**
@@ -330,7 +343,7 @@ apiExtensionsServer（第三层）
 
 ### 函数：(*GenericAPIServer).InstallLegacyAPIGroup / installAPIResources
 
-**源码：** `[staging] apiserver/pkg/server/genericapiserver.go` `InstallLegacyAPIGroup` +0（:885）／`installAPIResources` +0（:820）
+**源码：** `staging/src/k8s.io/apiserver/pkg/server/genericapiserver.go#(*GenericAPIServer).InstallLegacyAPIGroup+0`（定义行 :885）／`#(*GenericAPIServer).installAPIResources+0`（定义行 :820）
 **职责：** 安装核心组（前缀 `/api`，无 group 名）；对每个 groupVersion 调 `APIGroupVersion.InstallREST`。
 **执行流程（InstallLegacyAPIGroup，:885）：**
 1. 前置校验 `legacyAPIGroupPrefixes.Has(apiPrefix)`（+1 ～ +3）
@@ -348,7 +361,7 @@ apiExtensionsServer（第三层）
 
 ### 函数：(*APIGroupVersion).InstallREST
 
-**源码：** `[staging] endpoints/groupversion.go` `(*APIGroupVersion).InstallREST` +0（:106）
+**源码：** `staging/src/k8s.io/apiserver/pkg/endpoints/groupversion.go#(*APIGroupVersion).InstallREST+0`（定义行 :106）
 **职责：** 单个 group/version 的路由落地。
 **参数：** `container *restful.Container`。
 **返回值：** `([]apidiscoveryv2.APIResourceDiscovery, []*storageversion.ResourceInfo, error)`。
@@ -363,7 +376,7 @@ apiExtensionsServer（第三层）
 
 ### 函数：(*APIInstaller).registerResourceHandlers
 
-**源码：** `[staging] endpoints/installer.go` `(*APIInstaller).registerResourceHandlers` +0（:288）
+**源码：** `staging/src/k8s.io/apiserver/pkg/endpoints/installer.go#(*APIInstaller).registerResourceHandlers+0`（定义行 :288）
 **职责：** 为单个资源生成全部动作（GET/POST/PUT/PATCH/DELETE 及子资源）的路由。
 **参数：** `path string`、`storage rest.Storage`、`ws *restful.WebService`。
 **返回值：** `(*metav1.APIResource, *storageversion.ResourceInfo, error)`。
@@ -377,10 +390,10 @@ apiExtensionsServer（第三层）
 
 ### 函数：restfulCreateResource
 
-**源码：** `[staging] endpoints/installer.go` `restfulCreateResource` +0（:1307）
+**源码：** `staging/src/k8s.io/apiserver/pkg/endpoints/installer.go#restfulCreateResource+0`（定义行 :1307）
 **语义修正：** 由**方法**改为**包级函数** `func restfulCreateResource(r rest.Creater, scope handlers.RequestScope, admit admission.Interface) restful.RouteFunction`。
 **职责：** 适配函数：返回的 RouteFunction 直接调用 `handlers.CreateResource(r, &scope, admit)`（+1 ～ +3，请求处理细节在下一篇 06）。
-**调用点：** `(*APIInstaller).registerResourceHandlers+640`（POST 分支），非 namedCreater 路径；namedCreater 走 `restfulCreateNamedResource`（:1301）。
+**调用点：** `staging/src/k8s.io/apiserver/pkg/endpoints/installer.go#(*APIInstaller).registerResourceHandlers+640`（POST 分支），非 namedCreater 路径；namedCreater 走 `staging/src/k8s.io/apiserver/pkg/endpoints/installer.go#restfulCreateNamedResource+0`（定义行 :1301）。
 
 ---
 
@@ -432,7 +445,7 @@ CreateServerChain
 |---|---|---|
 | `InstallAPIs` | 包级函数 | **方法** `(s *Server).InstallAPIs`（apis.go `s.InstallAPIs+0`） |
 | `restfulCreateResource` | 方法 | **包级函数**（installer.go `restfulCreateResource+0`），调用点 `a.registerResourceHandlers+640` |
-| `Config.New` | `config.go` | `completedConfig.New`（server.go `c.New+0`）；API 安装入口在 instance.go `c.New+24` |
+| `Config.New` | `config.go` | `completedConfig.New`（`pkg/controlplane/apiserver/server.go` `c.New+0`，:93）；API 安装入口在 `pkg/controlplane/instance.go` `c.New+24`（:345 `InstallAPIs`） |
 
 ### 6.4 行号漂移（相对旧文）
 
@@ -461,9 +474,9 @@ CreateServerChain
 
 ### 6.5 验证与未确认
 
-- **已逐点回源码确认**（HEAD 6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4）：全部锚点与语义修正均与证据一致，无符号消失。
+- **已逐点回源码确认**（HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`）：全部锚点与语义修正均与证据一致，无符号消失。
 - **未确认项：** 无。所有标注均为源码可证或证据已判定；未标注 `[源码未确认]` 项。
-- **本版核对（旧基准 `8893923938…` → `6bf0bfd51d7…`，168 提交）：** 启动与路由链核心符号定义行零漂移——`DefaultBuildHandlerChain` 仍 `[staging] apiserver/pkg/server/config.go` `+0`（:1078）、`CreateServerChain` 仍 `cmd/kube-apiserver/app/server.go` `+0`（:189），`NewAPIServerHandler`/`director`/`director.ServeHTTP`/`WithAuthentication`/`WithAuthorization`/`WithConditionsAwareAuthorization`/`InstallAPIs`/`c.New`/`main`/`NewAPIServerCommand`/`Run` 全部与文内偏移一致。范围文件中仅 `storage_core.go` 变化（pods `dynamic` 子资源 gate 扩条件，见 §4 `NewRESTStorage`），已补写；`config.go`/`handler.go`/`genericapiserver.go`/`installer.go`/`groupversion.go`/`filters/authentication.go`/`filters/authorization.go`/`controlplane/apiserver/*`/`instance.go`/`pod/storage.go` 在漂移区间内均未改动。
+- **本版核对（旧基准 `8893923938…` → `b58559745824becd5d88c9aeda9a45c8e4b9d674`…`，168 提交）：** 启动与路由链核心符号定义行零漂移——`DefaultBuildHandlerChain` 仍 `staging/src/k8s.io/apiserver/pkg/server/config.go#DefaultBuildHandlerChain+0`（定义行 :1078）、`CreateServerChain` 仍 `cmd/kube-apiserver/app/server.go#CreateServerChain+0`（定义行 :189），`NewAPIServerHandler`/`director`/`director.ServeHTTP`/`WithAuthentication`/`WithAuthorization`/`WithConditionsAwareAuthorization`/`InstallAPIs`/`c.New`/`main`/`NewAPIServerCommand`/`Run` 全部与文内偏移一致。范围文件中仅 `storage_core.go` 变化（pods `dynamic` 子资源 gate 扩条件，见 §4 `NewRESTStorage`），已补写；`config.go`/`handler.go`/`genericapiserver.go`/`installer.go`/`groupversion.go`/`filters/authentication.go`/`filters/authorization.go`/`controlplane/apiserver/*`/`instance.go`/`pod/storage.go` 在漂移区间内均未改动。
 
 ---
 

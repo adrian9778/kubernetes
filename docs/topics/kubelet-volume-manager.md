@@ -2,7 +2,7 @@
 
 # kubelet volume manager
 
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.4。全部「符号+偏移」在当前工作区复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5。全部「符号+偏移」在当前工作区复核。
 > **范围**：覆盖 kubelet **volume manager** 的卷挂载调谐——desired/actual 双状态模型、reconciler 调谐循环（含重启重建与孤儿卷清理）、operationexecutor 执行卷操作。**不覆盖**卷插件（CSI/in-tree）内部实现（见 [20-CSI存储插件](../sourceReader/20-CSI存储插件.md)）、kubelet 主循环（见 [09-kubelet同步循环](../sourceReader/09-kubelet同步循环.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`，如 `rc.reconcile+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取。
 > **事实红线**：生产实测与代码推断分开标注；未实测项标 `[待运行验证]`。
@@ -126,7 +126,7 @@ flowchart TD
 - `NewVolumeManager+0`：构造 volumeManager，持有 DSW、ASW、reconciler、populator、operationExecutor。
 - `vm.Run+0`：启动 reconciler（`go rc.Run`）与 desiredStateOfWorldPopulator。
 - `vm.GetMountedVolumesForPod+0`：取 Pod 已挂载卷（容器创建用）。
-- `vm.WaitForAttachAndMount+0`：`SyncPod` 前阻塞等待该 Pod 卷 attach+mount 完成。
+- `pkg/kubelet/volumemanager/volume_manager.go#(*volumeManager).WaitForAttachAndMount+0`（定义行 :457）：`SyncPod` 前阻塞等待该 Pod 卷 attach+mount 完成。
 
 ### 2.3 技术前置条件
 
@@ -242,7 +242,7 @@ Pod 调度到节点 → kubelet SyncPod → WaitForAttachAndMount (volume_manage
 | 孤儿卷清理 | `rc.cleanOrphanVolumes+0` | 重建失败的卷不能永久残留 |
 | 两阶段挂载 | attach → mount（operationexecutor） | 卷先挂节点再挂容器 |
 | 异步填充 desired | `NewDesiredStateOfWorldPopulator+0` | 期望卷与 Pod 声明同步 |
-| SyncPod 等待卷就绪 | `vm.WaitForAttachAndMount+0` | 容器创建前卷已挂好 |
+| SyncPod 等待卷就绪 | `pkg/kubelet/volumemanager/volume_manager.go#(*volumeManager).WaitForAttachAndMount+0`（定义行 :457） | 容器创建前卷已挂好 |
 
 ---
 
@@ -277,9 +277,9 @@ SELinux 卷上下文相关指标在 `cache/desired_state_of_world_selinux_metric
 
 ## 7. 验证与边界
 
-### 7.1 代码回核（当前工作区 HEAD `95f66635edf`）
+### 7.1 代码回核（当前工作区 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`）
 
-- `volume_manager.go`：`NewVolumeManager+0`、`vm.Run+0`、`vm.GetMountedVolumesForPod+0`、`vm.WaitForAttachAndMount+0`
+- `volume_manager.go`：`NewVolumeManager+0`、`vm.Run+0`、`vm.GetMountedVolumesForPod+0`、`pkg/kubelet/volumemanager/volume_manager.go#(*volumeManager).WaitForAttachAndMount+0`（定义行 :457）
 - `reconciler.go`：`rc.Run+0`、`rc.reconcile+0`
 - `reconciler_common.go`：`rc.unmountVolumes+0`、`rc.mountOrAttachVolumes+0`、`rc.expandVolume+0`、`rc.mountAttachedVolumes+0`、`rc.waitForVolumeAttach+0`、`rc.unmountDetachDevices+0`
 - `reconstruct.go`：`rc.readyToUnmount+0`、`rc.reconstructVolumes+0`、`rc.cleanOrphanVolumes+0`、`rc.updateReconstructedFromNodeStatus+0`

@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 apiserver 的 **discovery（服务发现）与 OpenAPI 生成**讲透：`/api`/`/apis` discovery 层级、aggregated discovery、OpenAPI v2/v3 生成。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。所有「符号+偏移」均在该基准上用 MCP `codegraph_explore` 回核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上用 MCP `codegraph_explore` 回核。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `NewRootAPIsHandler+0`。
 >
@@ -120,7 +120,7 @@ kubectl api-resources
 
 ### 6.1 代码回核
 
-本专题所有「符号+偏移」均在基准 `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上用 MCP `codegraph_explore` 回核：
+本专题所有「符号+偏移」均在基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上用 MCP `codegraph_explore` 回核：
 - discovery 顶层 `/apis`：`staging/src/k8s.io/apiserver/pkg/endpoints/discovery/root.go` · `NewRootAPIsHandler` `+0`；`rootAPIsHandler.ServeHTTP` `+0`（返回 `APIGroupList`）
 - discovery 组级：`staging/src/k8s.io/apiserver/pkg/endpoints/discovery/group.go` · `NewAPIGroupHandler` `+0`；`APIGroupHandler.ServeHTTP` `+0`（返回 `APIGroup`）
 - discovery 版本级：`staging/src/k8s.io/apiserver/pkg/endpoints/discovery/version.go` · `NewAPIVersionHandler` `+0`；`APIVersionHandler.ServeHTTP` `+0`（返回 `APIResourceList`）

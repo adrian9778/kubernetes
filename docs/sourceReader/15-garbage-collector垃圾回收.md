@@ -3,7 +3,7 @@
 # Garbage Collector 垃圾回收
 > **层级**：第四层——函数级源码解析。
 > **范围**：owner/dependent 依赖图维护、孤儿与悬挂引用判定、Foreground/Background/Orphan 三种级联删除。
-> **代码基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26），Go 1.27.4。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15），Go 1.27.5。
 > **锚点记法**：符号+偏移，函数定义行=+0；偏移为相对该符号定义的源码行差。
 
 ## 0. 生产视角
@@ -46,7 +46,7 @@ GC 的对外可见行为只有三类：
 | 依赖 | 全资源动态监视器、metadata client（PartialObjectMetadata）、restMapper、三个 `*node`/`*event` 泛型队列、absentOwnerCache |
 | 数据流 | informer 事件 → graphChanges → processGraphChanges 改依赖图 → 节点入 attemptToDelete/attemptToOrphan → worker 核实 owner 状态后删除/patch |
 
-> **文件归属修正**：`GetGraphResources` 是 `(*GraphBuilder)` 方法，定义于 **graph_builder.go**（`GetGraphResources+0`，:1016），**不在** garbagecollector.go；`event`（`event+0`）、`monitor`（`monitor+0`）、`monitors`（`monitors+0`）同样**定义于 graph_builder.go**（旧文把三者列在 garbagecollector.go 名下，属归类偏差）。
+> **文件归属修正**：`GetGraphResources` 是 `(*GraphBuilder)` 方法，定义于 **graph_builder.go**（`pkg/controller/garbagecollector/graph_builder.go#(*GraphBuilder).GetGraphResources+0`，定义行 :1016），**不在** garbagecollector.go；`event`（`pkg/controller/garbagecollector/graph_builder.go#event+0`，定义行 :69）、`monitor`（同文件 `#monitor+0`，定义行 :124）、`monitors`（同文件 `#monitors+0`，定义行 :139）同样**定义于 graph_builder.go**（旧文把三者列在 garbagecollector.go 名下，属归类偏差）。
 
 ## 2. 开发视角：类型级
 
@@ -59,7 +59,7 @@ GC 的对外可见行为只有三类：
 | `monitors` | `graph_builder.go` | `monitors+0`（:139） | `map[GVR]*monitor` 类型 |
 | `node` | `graph.go` | `node+0`（:63） | 图节点：identity（objectReference）、owners、dependents（带锁）、virtual、beingDeleted、deletingDependents |
 | `concurrentUIDToNode` | `graph.go` | `concurrentUIDToNode+0`（:239） | UID→node 并发 map（processGraphChanges 为单线程读写，注释说明实际无竞争） |
-| `ReferenceCache` | `uid_cache.go` | `ReferenceCache+0`（:24） | 已确认不存在的 owner identity 的 LRU 缓存（上限 500） |
+| `ReferenceCache` | `uid_cache.go` | `pkg/controller/garbagecollector/uid_cache.go#ReferenceCache+0`（定义行 :24） | 已确认不存在的 owner identity 的 LRU 缓存（上限 500） |
 
 ## 3. 开发视角：启动与 worker 函数级
 
@@ -67,8 +67,32 @@ GC 的对外可见行为只有三类：
 **源码：** `garbagecollector.go:NewGarbageCollector+0`（:80）/ `NewComposedGarbageCollector+0`（:93）
 **执行流程：** NewGarbageCollector 先建 GraphBuilder；Composed 版经 `graph_builder.go:GetGraphResources+0`（:1016，`gb.GetGraphResources`）取出两队列与 absentOwnerCache 完成 GC 装配。接线处在 `cmd/kube-controller-manager/app/core.go`。
 
+### 3.1.1 接线处的两道硬化：不跟随重定向 + 请求前校验路径段
+
+GC 的 metadata client 由 kube-controller-manager 侧单独构造，不在 `NewGarbageCollector` 里，所以下面两处防护只能在这里看到：
+
+**源码：** `cmd/kube-controller-manager/app/core.go#newGarbageCollectorController+0`（定义行 :631）
+
+**执行流程：** 先 `clientConfig(...)` 拿到 `gcConfig`，再由 `restclient.HTTPClientFor(gcConfig)` 建出 `gcHTTPClient`，改完 `CheckRedirect` 后才交给 `metadata.NewForConfigAndClient`：
+
+```go
+gcConfig, err := clientConfig(controllerContext.ClientBuilder.WithRateLimits(clientConnection.QPS*2, int(clientConnection.Burst)), "generic-garbage-collector")
+gcHTTPClient, err := restclient.HTTPClientFor(gcConfig)
+gcHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	return fmt.Errorf("unexpected redirect to %q", req.URL.String())
+}
+metadataClient, err := metadata.NewForConfigAndClient(gcConfig, gcHTTPClient)
+```
+
+| 防护 | 位置 | 挡住什么 |
+|---|---|---|
+| 禁止重定向 | `cmd/kube-controller-manager/app/core.go#newGarbageCollectorController+0`（定义行 :631，`CheckRedirect` 赋值在 +26） | GC 的请求地址来自集群内 ownerRef 里的 apiVersion/kind 反查，一旦 apiserver 或中间代理被诱导返回 30x，Go 默认会**静默跟着跳**到任意主机（含云厂商元数据端点），把 GC 的凭据和请求路径带到站外。改成直接返回错误，跳转变成一次失败的删除/查询，不落出集群。 |
+| 路径段校验 | `staging/src/k8s.io/client-go/metadata/metadata.go#validateNamespaceWithOptionalName+0`（定义行 :355） | `Delete`/`DeleteWithResult`/`DeleteCollection`/`Get`/`List`/`Watch` 在拼 URL 前统一用 `rest.IsValidPathSegmentName` 校验 namespace 与 name。名字来自集群内对象（`ownerReferences` 的 name、namespace），若含 `/`、`..`、`%2F` 之类字符会改写请求路径，绕过 RBAC 打到别的资源上。 |
+
+**注意：** 这两道防护是「防御性」而非「修已知漏洞」——正常情况下 GC 只访问自己配置的 apiserver，重定向与非法路径段都不会出现；它们的作用是在上游被攻陷或配置被投毒时把影响限制在「请求失败」。
+
 ### 3.2 函数：Run
-**源码：** `garbagecollector.go:GarbageCollector.Run+0`（:129）
+**源码：** `pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).Run+0`（定义行 :129）
 **执行流程：** 启动 GraphBuilder → `WaitForNamedCacheSyncWithContext`（超时仅告警继续）→ 启动 N 个 delete worker（`runAttemptToDeleteWorker`）与 N 个 orphan worker；关停时先关 graphChanges 再关两 worker 队列。
 
 ### 3.3 函数：processAttemptToDeleteWorker / attemptToDeleteWorker
@@ -76,13 +100,13 @@ GC 的对外可见行为只有三类：
 **流程：** `attemptToDeleteWorker` 取 `*node` → 与图中最新节点比对（`!n.isObserved()` 时查 uidToNode，节点已不存在或已被观测则 forgetItem）→ `attemptToDeleteItem`。返回值改用 `workQueueItemAction` 枚举：`enqueuedVirtualDeleteEventErr`、`namespacedOwnerOfClusterScopedObjectErr`、`*restMappingError`（转 `requeueItem` 重试）其余错误 `requeueItem`；处理动作在 `processAttemptToDeleteWorker` 里执行 `Forget`/`AddRateLimited`。
 
 ### 3.4 函数：Sync
-**源码：** `garbagecollector.go:GarbageCollector.Sync+0`（:187）
+**源码：** `pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).Sync+0`（定义行 :187）
 **职责：** 周期跑 `ServerPreferredResources`，资源集合变化时 `restMapper.Reset()` 并 `resyncMonitors`。
 
 ## 4. 开发视角：依赖图函数级
 
 ### 4.1 函数：controllerFor
-**源码：** `graph_builder.go:GraphBuilder.controllerFor+0`（:192）
+**源码：** `pkg/controller/garbagecollector/graph_builder.go#(*GraphBuilder).controllerFor+0`（定义行 :192）
 **职责：** 为单个 GVR 从 sharedInformers 取 informer，注册 Add/Update/Delete（Delete 拆 DeletedFinalStateUnknown），统一构造 `*event` 入 graphChanges 队列。
 
 ### 4.2 函数：GraphBuilder.Run / runProcessGraphChanges / processGraphChanges
@@ -103,9 +127,9 @@ processGraphChanges+0
 ```
 
 ### 4.3 函数：processTransitions
-**源码：** `graph_builder.go:GraphBuilder.processTransitions+0`（:675）
+**源码：** `pkg/controller/garbagecollector/graph_builder.go#(*GraphBuilder).processTransitions+0`（定义行 :675）
 **职责：** 两种状态迁移：
-- `startsWaitingForDependentsOrphaned`（:644）→ 入 attemptToOrphan
+- `pkg/controller/garbagecollector/graph_builder.go#startsWaitingForDependentsOrphaned+0`（定义行 :644）→ 入 attemptToOrphan
 - `startsWaitingForDependentsDeleted`（:638，判定 `deletionStartsWithFinalizer`，:601）→ `markDeletingDependents`，全部 dependents 与自身入 attemptToDelete
 
 ### 4.4 node 方法（graph.go）
@@ -121,7 +145,7 @@ processGraphChanges+0
 ## 5. 开发视角：删除判定函数级
 
 ### 5.1 函数：attemptToDeleteItem
-**源码：** `garbagecollector.go:GarbageCollector.attemptToDeleteItem+0`（:500）
+**源码：** `pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).attemptToDeleteItem+0`（定义行 :500）
 **职责：** 单节点删除的完整判定。
 **执行流程：**
 ```text
@@ -129,10 +153,10 @@ attemptToDeleteItem+0
 ├── 1. beingDeleted 且非 deletingDependents → 直接返回（等最终删除）(+9)
 ├── 2. getObject（operations.go:getObject+0，:82）拉最新对象；
 │      NotFound/UID 不匹配 → enqueueVirtualDeleteEvent (+18)
-├── 3. deletingDependents → processDeletingDependentsItem（:661）(+43)
+├── 3. deletingDependents → processDeletingDependentsItem（`pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).processDeletingDependentsItem+0`（定义行 :661））(+43)
 ├── 4. 无 ownerReferences → 不删 (+49)
-├── 5. classifyReferences（:461）逐 owner 判定 (+56)
-│      isDangling（:380）：先查 absentOwnerCache 再 metadata Get；
+├── 5. classifyReferences（`pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).classifyReferences+0`（定义行 :461））逐 owner 判定 (+56)
+│      isDangling（`pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).isDangling+0`（定义行 :380））：先查 absentOwnerCache 再 metadata Get；
 │      owner 正 deleting 且带 delete-dependents finalizer → waitingForDependentsDeletion；
 │      其余为 solid
 ├── 6. 存在 solid owner → 保留对象，patch 移除 dangling/waiting 的 ownerRef (+85)
@@ -149,7 +173,7 @@ attemptToDeleteItem+0
 **classifyReferences（`classifyReferences+0`，:461）逐 owner 三分类：**
 | 分类 | 判定条件 | 含义 |
 |---|---|---|
-| **dangling** | `isDangling`（:380）为真——先查 `absentOwnerCache` 再 metadata Get，owner 确实不存在 | owner 已消失，该引用是悬空的 |
+| **dangling** | `isDangling`（`pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).isDangling+0`（定义行 :380））为真——先查 `absentOwnerCache` 再 metadata Get，owner 确实不存在 | owner 已消失，该引用是悬空的 |
 | **waitingForDependentsDeletion** | owner 存在、`GetDeletionTimestamp() != nil` 且带 `hasDeleteDependentsFinalizer` | owner 正在 Foreground 删除、等 dependents 先删 |
 | **solid** | 其余（owner 存在且未在删） | owner 还活着，对象必须保留 |
 
@@ -176,11 +200,11 @@ attemptToDeleteItem+0
 4. **policy 由 finalizer 反推**：默认分支不硬编码策略，而是读对象上已有的 orphan/foreground finalizer 决定，保证与 apiserver 侧设置的删除语义一致。
 
 ### 5.2 函数：processDeletingDependentsItem
-**源码：** `garbagecollector.go:GarbageCollector.processDeletingDependentsItem+0`（:661）
+**源码：** `pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).processDeletingDependentsItem+0`（定义行 :661）
 **职责：** Foreground 主流程：`blockingDependents` 为空 → 摘除 `FinalizerDeleteDependents` 完成最终删除；非空则把这些 dependent 入队删除。
 
 ### 5.3 函数：deleteObject
-**源码：** `operations.go:GarbageCollector.deleteObject+0`（:53）
+**源码：** `pkg/controller/garbagecollector/operations.go#(*GarbageCollector).deleteObject+0`（定义行 :53）
 **职责：** 实际删除调用（**本包无 `deleteWithPropagationPolicy` 符号**，全包 grep 0 命中）：带 UID（必有）与 ResourceVersion（可选）前置条件，`DeleteOptions{PropagationPolicy}` 调 metadata client Delete；冲突且 ownerRefs 未变时去 RV 重试（冲突判断 +13，重试调用 +23，:76）。
 
 ### 5.4 函数：orphan worker / orphanDependents
@@ -193,7 +217,7 @@ GC 对外只有两种写动作：**patch**（改 ownerReferences / 摘 finalizer
 
 #### patch：Strategic 优先、JSON 兜底
 
-**源码：** `patch.go GarbageCollector.patch+0`（:92）
+**源码：** `pkg/controller/garbagecollector/patch.go#(*GarbageCollector).patch+0`（定义行 :92）
 ```text
 patch(item, smp, jmp)
 ├── 1. patchObject(identity, smp, StrategicMergePatchType)
@@ -215,7 +239,7 @@ patch(item, smp, jmp)
 
 #### delete：UID + RV 双前置条件 + ownerRefs 未变重试
 
-**源码：** `operations.go GarbageCollector.deleteObject+0`（:53）
+**源码：** `pkg/controller/garbagecollector/operations.go#(*GarbageCollector).deleteObject+0`（定义行 :53）
 ```text
 deleteObject(item, resourceVersion, ownersAtResourceVersion, policy)
 ├── 1. apiResource(APIVersion, Kind) → resource + namespaced
@@ -249,20 +273,20 @@ deleteObject(item, resourceVersion, ownersAtResourceVersion, policy)
 
 | 策略 | apiserver 加的 finalizer | GC 行为 |
 |---|---|---|
-| Foreground | `foregroundDeletion`（`metav1.FinalizerDeleteDependents`，apimachinery types.go:126） | owner 先"删除中"，GC 删完 blockingDependents 再摘 finalizer，调用方同步等待 |
+| Foreground | `foregroundDeletion`（`metav1.FinalizerDeleteDependents`，`staging/src/k8s.io/apimachinery/pkg/apis/meta/v1/types.go#FinalizerDeleteDependents+0`（定义行 :126）） | owner 先"删除中"，GC 删完 blockingDependents 再摘 finalizer，调用方同步等待 |
 | Background | 无阻塞 finalizer | Delete 立即返回；owner 消失事件触发 dependents 各自后台删除 |
-| Orphan | `orphan`（`metav1.FinalizerOrphanDependents`，types.go:125） | GC patch 掉全部 dependent 的 ownerRef，对象本身保留 |
+| Orphan | `orphan`（`metav1.FinalizerOrphanDependents`，`staging/src/k8s.io/apimachinery/pkg/apis/meta/v1/types.go#FinalizerOrphanDependents+0`（定义行 :125）） | GC patch 掉全部 dependent 的 ownerRef，对象本身保留 |
 
-**policy 选择逻辑**在 `attemptToDeleteItem`（+151 默认分支）：对象已有 orphan/foreground finalizer 时沿用对应策略（`hasOrphanFinalizer`/`hasDeleteDependentsFinalizer`），默认 Background。对应 `DeletionPropagation` 常量：`DeletePropagationOrphan`（apimachinery types.go:556）、`DeletePropagationBackground`（:559）、`DeletePropagationForeground`（:565）。
+**policy 选择逻辑**在 `attemptToDeleteItem`（`pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).attemptToDeleteItem+151`（定义行 :500）的默认分支）：对象已有 orphan/foreground finalizer 时沿用对应策略（`hasOrphanFinalizer`/`hasDeleteDependentsFinalizer`），默认 Background。对应 `DeletionPropagation` 常量：`DeletePropagationOrphan`（`staging/src/k8s.io/apimachinery/pkg/apis/meta/v1/types.go#DeletePropagationOrphan+0`，定义行 :556）、`DeletePropagationBackground`（`#DeletePropagationBackground+0`，定义行 :559）、`DeletePropagationForeground`（`#DeletePropagationForeground+0`，定义行 :565）。
 
 ## 7. 开发视角：动态资源监控函数级
 
 ### 7.1 函数：syncMonitors / startMonitors / stopMonitors
 **源码：** `graph_builder.go:GraphBuilder.syncMonitors+0`（:250）/ `startMonitors+0`（:303）/ `stopMonitors+0`（:332）
-**职责：** syncMonitors 对新发现的可删除 GVR（跳过 ignored 与 events）建 monitor，对消失的 GVR 关 stopCh；startMonitors 等 informersStarted 后启动 controller。GC 侧封装为 `garbagecollector.go:GarbageCollector.resyncMonitors+0`（:120）。
+**职责：** syncMonitors 对新发现的可删除 GVR（跳过 ignored 与 events）建 monitor，对消失的 GVR 关 stopCh；startMonitors 等 informersStarted 后启动 controller。GC 侧封装为 `pkg/controller/garbagecollector/garbagecollector.go#(*GarbageCollector).resyncMonitors+0`（定义行 :120）。
 
 ### 7.2 函数：GetDeletableResources
-**源码：** `garbagecollector.go:GetDeletableResources+0`（:793）
+**源码：** `pkg/controller/garbagecollector/garbagecollector.go#GetDeletableResources+0`（定义行 :793）
 **职责：** `ServerPreferredResources` 后用 `SupportsAllVerbs{delete/list/watch}` 过滤，展平成 GVR 集合；容忍部分 group 发现失败。
 
 ## 8. 开发视角：队列使用
@@ -303,9 +327,9 @@ orphan workers → orphanDependents → removeFinalizer
 - **环检测防御**：owner/dependent 相互引用时 `attemptToDeleteItem` 走 `unblockOwnerReferences` patch 打断环，避免死锁。
 
 ### 10.2 验证
-- **源码锚点**：本稿全部符号+偏移经 codegraph/MCP + grep/read 在当前基准（adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`，2026-11-26）逐一核对，证据见 `.progress/evidence/15.md`。
+- **源码锚点**：本稿全部符号+偏移经 codegraph/MCP + grep/read 在当前基准（`b58559745824becd5d88c9aeda9a45c8e4b9d674`，2026-12-15）逐一核对，证据见 `.progress/evidence/15.md`。
 - **关键修正已落实**：`GetGraphResources` 归属 graph_builder.go（`GetGraphResources+0`）；`event`/`monitor`/`monitors` 归属 graph_builder.go；`attemptToDeleteItem` 后半段偏移前移 9～35；`deleteWithPropagationPolicy` 无（0 命中）。
-- **零漂移锚点**：`GarbageCollector+0`（:61）、`GraphBuilder+0`（:82）、`node+0`（:63）、`concurrentUIDToNode+0`（:239）、`ReferenceCache+0`（:24）及全部 node 方法、garbagecollector.go/graph_builder.go/operations.go 各函数定义行均与旧文一致。
+- **零漂移锚点**：`GarbageCollector+0`（:61）、`GraphBuilder+0`（:82）、`pkg/controller/garbagecollector/graph.go#node+0`（定义行 :63）、`concurrentUIDToNode+0`（:239）、`ReferenceCache+0`（:24）及全部 node 方法、garbagecollector.go/graph_builder.go/operations.go 各函数定义行均与旧文一致。
 - **未确认项**：无。
 
 [上一篇](14-daemonset控制器.md) · [总目录](README.md) · [下一篇](16-kube-proxy网络代理.md)

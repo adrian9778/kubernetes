@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kube-proxy 的**规则生成**讲透：Service/EndpointSlice 事件接入、iptables 三级链（KUBE-SERVICES/SVC/SEP）生成、ipvs/nftables 模式定位、原子下发。
 >
-> **代码基准**：adrian @ `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，Go 1.27.4）。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上复核。
 >
 > **锚点记法**：完整文件路径 + 符号 + 偏移，形如 `` `pkg/proxy/iptables/proxier.go` · `proxier.syncProxyRules` `+0` ``。`+0` = 定义行（`func`/`type` 关键字行），`+N` = 符号体内第 N 行；偏移均落在符号体内。行号由 sr_tools.py 的 offset 子命令实时获取，本文不写绝对行号。
 >
@@ -233,6 +233,17 @@ nftables 用 nft 原生 **set/map** 存 Service/endpoint 映射，而非像 ipta
 
 - base chain 名形如 `nat-prerouting`（`${type}-${hook}`），常量见 `nftablesBaseChains`；顶层 jump chain 见 `nftablesJumpChains`；`servicesChain` 用 `vmap @serviceIPsMap` 把 dst IP:proto:port 映射到对应 svc chain。`[源码未确认]`：`nftablesBaseChains` / `nftablesJumpChains` / `servicesChain` 等常量块的具体成员行未逐一回核。
 - localhost NodePort：`localhostNodePortRejects` 集合 + 按 protocol 的 reject chain，对 UDP/SCTP 的 localhost NodePort 做拒绝计数（`LocalhostNodePortRejectedCounterName`）；另有 `localhostNodePortProxy`（`localnodeportproxy.LocalNodePortProxy`）在 localhost 上做用户态代理。
+- **nftables 模式独有的三个 localhost NodePort 指标**（iptables 模式只有上面那个 packets 计数器，别混用）：
+
+  | 指标 | 类型 | 含义 | 源码位置（`pkg/proxy/metrics/metrics.go`） |
+  |---|---|---|---|
+  | `kubeproxy_iptables_localhost_nodeports_accepted_packets_total` | counter | loopback 上被 nodeport 接受的包数（**iptables 专用**，nftables 不产） | 第 316 行 `localhostNodePortsAcceptedPacketsDescription` |
+  | `kubeproxy_nftables_localhost_nodeport_listeners` | gauge | 当前绑定的 localhost NodePort **用户态代理监听器**数量（按 `ip_family`） | 第 324 行 `LocalhostNodePortListeners` |
+  | `kubeproxy_nftables_localhost_nodeport_listener_creation_failures_total` | counter | 绑定监听器失败的次数 | 第 336 行 `LocalhostNodePortListenerCreationFailuresTotal` |
+
+  **为什么 nftables 需要「监听器数量」而 iptables 不需要**：nftables 模式下 UDP/SCTP 的 localhost NodePort 无法用纯规则表达（要改回源地址），只能在 loopback 上起一个用户态代理监听器来收包；`LocalhostNodePortListeners` 直接反映**当前有多少这样的监听器活着**，掉到 0 就意味着 localhost NodePort 访问会失败，而 `..._creation_failures_total` 增长则说明端口绑不上（多半是端口被占或权限不足）。iptables 模式走的是 `reject` 链，只统计被拒的包，没有监听器概念。
+
+  > 这三个名字都在 `pkg/proxy/metrics/metrics.go` 的 `var (...)` 块里，**是 var 块成员而非独立 `var` 声明**，锚点工具按 `func`/`type`/`const`/独立 `var` 建索引，索不到块内成员，因此这里按「文件 + 行号 + 变量名」给位置。
 
 ### 5.5 nftables 事件接入
 
@@ -329,7 +340,7 @@ ClientIP 会话亲和靠 iptables `recent` 模块的「先查后记」两段实�
 -A <svcChain> -m recent --name <endpointChain> --rcheck --seconds <StickyMaxAgeSeconds> --reap -j <endpointChain>
 ```
 - 对**每个 endpoint** 写一条：源 IP 在该 endpoint 的 recent 列表里、且在 `StickyMaxAgeSeconds` 内 → 直接跳到该 endpoint 链（粘住上次选中的后端）。
-- `--reap` 顺带清掉过期表项。这条要排在概率负载均衡规则**之前**（`syncProxyRules+1435` 注释「First write session affinity rules」），否则概率规则先命中就把粘性绕过了。
+- `--reap` 顺带清掉过期表项。这条要排在概率负载均衡规则**之前**（`pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+1`（定义行 :1434）注释「First write session affinity rules」），否则概率规则先命中就把粘性绕过了。
 
 **② 粘性记录（写在 endpoint 链，`writeEndpointRules` 内）**：
 ```text

@@ -4,7 +4,7 @@
 > **层级**：第四层——函数级源码解析（kubelet 侧 CSI）。
 > **范围**：driver 注册（pluginwatcher → RegistrationHandler）、卷插件装配、CSI attacher 的 Attach/MountDevice（NodeStage）、mounter 的 SetUpAt（NodePublish）与 TearDownAt（NodeUnpublish）、CSINode 维护、CSI migration 翻译。
 > **不覆盖**：driver 自身（Identity/Node/Controller gRPC 服务端）、external-attacher/provisioner/snapshotter、具体 CNI/云 provider。
-> **基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。
+> **基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。
 
 ## 0. 结论速览
 CSI 在 kubelet 侧是一组"插件 + 卷插件 + attacher/mounter"：
@@ -47,7 +47,7 @@ CSI 在 kubelet 侧是一组"插件 + 卷插件 + attacher/mounter"：
 - `syncNodeInfoFromController` 偏移：+229；`DeRegisterPlugin` 偏移：+366：从 DriversStore 删除并更新 CSINode/CSIDriver。
 - `ValidatePlugin` 偏移：+116；`VerifyExhaustedResource`（+288）/`isResourceExhaustError`（+330）：attach 失败判定是否为容量耗尽。
 
-下游：`pluginwatcher.NewWatcher`（plugin_watcher.go 偏移：+42）→ `traversePluginDir`（+114）→ `handlePluginRegistration`（+193）→ reconciler（`reconciler.go NewReconciler 偏移：+61`、`reconcile 偏移：+110`）。kubelet 接线：`kubelet.go 函数：NewMainKubelet 偏移：+1098` 调 `pluginmanager.NewPluginManager`。
+下游：`pluginwatcher.NewWatcher`（plugin_watcher.go 偏移：+42）→ `traversePluginDir`（+114）→ `handlePluginRegistration`（+193）→ reconciler（`reconciler.go NewReconciler 偏移：+61`、`reconcile 偏移：+110`）。kubelet 接线：`kubelet.go 函数：NewMainKubelet 偏移：+629` 调 `pluginmanager.NewPluginManager`。
 
 ## 5. attacher：Attach 与 MountDevice（NodeStage）
 `csi_attacher.go`：
@@ -108,21 +108,21 @@ CSI 把「把卷交给 Pod 用」拆成 **attach → stage → publish** 三步�
 
 | 步 | 组件 | gRPC / API | 等待信号 | 锚点 |
 |---|---|---|---|---|
-| 1. Attach | external-attacher（非 kubelet） | `ControllerPublishVolume` → 写 VolumeAttachment | VolumeAttachment `attached=true` | kubelet 侧 `Attach` 直接拒绝；`WaitForAttach`（:146）只**轮询 VolumeAttachment** |
-| 2. Stage（NodeStage） | kubelet attacher | `NodeStageVolume` | deviceMountPath 出现 | `MountDevice`（:264）→ `NodeStageVolume`（:389） |
-| 3. Publish（NodePublish） | kubelet mounter | `NodePublishVolume` | Pod 目录出现 bind mount | `SetUpAt`（:103）→ `NodePublishVolume`（:301） |
+| 1. Attach | external-attacher（非 kubelet） | `ControllerPublishVolume` → 写 VolumeAttachment | VolumeAttachment `attached=true` | kubelet 侧 `pkg/volume/csi/csi_attacher.go#(*csiAttacher).Attach+0`（定义行 :63）直接拒绝；`#(*csiAttacher).WaitForAttach+0`（定义行 :146）只**轮询 VolumeAttachment** |
+| 2. Stage（NodeStage） | kubelet attacher | `NodeStageVolume` | deviceMountPath 出现 | `pkg/volume/csi/csi_attacher.go#(*csiAttacher).MountDevice+0`（定义行 :264）→ `#(*csiAttacher).MountDevice+125`（=第 389 行，`NodeStageVolume`） |
+| 3. Publish（NodePublish） | kubelet mounter | `NodePublishVolume` | Pod 目录出现 bind mount | `pkg/volume/csi/csi_mounter.go#(*csiMountMgr).SetUpAt+0`（定义行 :103）→ `#(*csiMountMgr).SetUpAt+198`（=第 301 行，`NodePublishVolume`） |
 
 **逐步走读：**
 
-1. **Attach（external-attacher 负责，kubelet 不做）**：`Attach`（:63）在 kubelet 侧直接返回不支持——真正的 attach 由 external-attacher 调 driver 的 `ControllerPublishVolume`，成功后把 VolumeAttachment 的 `status.attached` 置 true。
-2. **WaitForAttach（kubelet 轮询）**：`WaitForAttach`（:146）用 `attachID = getAttachmentName(volumeHandle, driver, node)`（:70）`Get` VolumeAttachment，`verifyAttachmentStatus` 确认 `attached=true`；未就绪则返回错误，由上层 operationExecutor 重试（:174 ～ :175）。
-3. **Stage（`MountDevice`，:264）**：先 `NodeSupportsStageUnstage`（:294 附近）问 driver 是否支持 stage；支持则 `NodeStageVolume`（:389）把卷挂到全局 staging 目录（`deviceMountPath`）——**一个卷多 Pod 共享时只 stage 一次**。
-4. **Publish（`SetUpAt`，:103）**：`NodePublishVolume`（:301）把 staging 目录 bind-mount 进 Pod 目录（`dir`）；每个 Pod 一次。
+1. **Attach（external-attacher 负责，kubelet 不做）**：`pkg/volume/csi/csi_attacher.go#(*csiAttacher).Attach+0`（定义行 :63）在 kubelet 侧直接返回不支持——真正的 attach 由 external-attacher 调 driver 的 `ControllerPublishVolume`，成功后把 VolumeAttachment 的 `status.attached` 置 true。
+2. **WaitForAttach（kubelet 轮询）**：`pkg/volume/csi/csi_attacher.go#(*csiAttacher).WaitForAttach+0`（定义行 :146）用 `attachID = getAttachmentName(volumeHandle, driver, node)`（调用点 `#(*csiAttacher).WaitForAttach+7`，=第 153 行；`getAttachmentName` 定义行 :595）`Get` VolumeAttachment，`verifyAttachmentStatus`（定义行 :633）确认 `attached=true`；未就绪则返回错误，由上层 operationExecutor 重试（`#(*csiAttacher).waitForVolumeAttachmentWithLister+0`，定义行 :172 起的轮询闭包）。
+3. **Stage（`MountDevice`）**：`pkg/volume/csi/csi_attacher.go#(*csiAttacher).MountDevice+0`（定义行 :264）先 `NodeSupportsStageUnstage`（调用点 `#(*csiAttacher).MountDevice+30`，=第 294 行）问 driver 是否支持 stage；支持则 `NodeStageVolume`（`#(*csiAttacher).MountDevice+125`，=第 389 行）把卷挂到全局 staging 目录（`deviceMountPath`）——**一个卷多 Pod 共享时只 stage 一次**。
+4. **Publish（`SetUpAt`）**：`pkg/volume/csi/csi_mounter.go#(*csiMountMgr).SetUpAt+0`（定义行 :103）里 `NodePublishVolume`（`#(*csiMountMgr).SetUpAt+198`，=第 301 行）把 staging 目录 bind-mount 进 Pod 目录（`dir`）；每个 Pod 一次。
 
 **卸载是对称的逆序：**
-- **Unpublish**：`TearDownAt`（:437）→ `NodeUnpublishVolume`（卸 Pod 目录 bind mount）→ `removeMountDir`。
+- **Unpublish**：`pkg/volume/csi/csi_mounter.go#(*csiMountMgr).TearDownAt+0`（定义行 :437）→ `NodeUnpublishVolume`（`#(*csiMountMgr).TearDownAt+15`，=第 452 行，卸 Pod 目录 bind mount）→ `removeMountDir`（`+29`，=第 466 行）。
 - **Unstage**：最后一个 Pod 卸载后 `UnmountDevice` → `NodeUnstageVolume`（回收 staging 目录）。
-- **Detach**：`Detach`（:419）由 external-attacher 调 `ControllerUnpublishVolume`，清 VolumeAttachment。
+- **Detach**：`pkg/volume/csi/csi_attacher.go#(*csiAttacher).Detach+0`（定义行 :419）由 external-attacher 调 `ControllerUnpublishVolume`，清 VolumeAttachment。
 
 **三步对照：**
 
@@ -145,6 +145,6 @@ CSI 把「把卷交给 Pod 用」拆成 **attach → stage → publish** 三步�
 - **`pkg/kubelet/csi` 与 `staging k8s.io/csi-api` 不存在**（ls/grep 零命中）。
 - 行号全部经 `grep -n` 回付当前 HEAD：`csiClient` :43、`csiDriverClient` :132、`newCsiDriverClient` :192、`NodePublishVolume` :253、`SetUpAt` :103、`MountDevice` :264、`Attach` :63、`GenerateMountVolumeFunc` :431、`AttachVolume` :773。
 - 与旧版差异：旧版把 SetUpAt RPC 写成绝对行号 `:282`/`:301`（实为 SetUpAt 内偏移 +301）；`csiBlockMapper` 旧写 `csi_block.go:257` 无对应函数（实为 `publishVolumeForBlock` +207 / `SetUpDevice` +280 / `MapPodDevice` +342，block 走 `NodePublishVolume` 经 `csiBlockMapper.publishVolumeForBlock`）；`VolumeManager` :191 → :195。均已修正。
-- 基准 `8893923→6bf0bfd`（2026-11-26）复核：漂移集中在 `pkg/kubelet/volumemanager/`。**唯一失效锚点** `NewDesiredStateOfWorld`（def 151→**161**，§7 与 §9 流程图已改）；`ActualStateOfWorld` +266、reconciler `Run` +26/`reconcile` +33、operationexecutor `AttachVolume` +773/`MountVolume` +835、`GenerateMountVolumeFunc` +431 经复核未变。CSI 侧 `csi_plugin.go`（`RegisterPlugin` +129、`installDriver` +189、`nodeInfoFromController` +205、`syncNodeInfoFromController` +229、`updateCSIDriver` +261、`VerifyExhaustedResource` +288、`isResourceExhaustError` +330、`validateVersions` +338、`DeRegisterPlugin` +366）、`csi_attacher.go`（`Attach` +63、`WaitForAttach` +146、`MountDevice` +264、`getAttachmentName` +595）、`csi_mounter.go`（`csiMountMgr` +64、`SetUpAt` +103、`NodePublishVolume` 调用点偏移 +198、`TearDownAt` +437）、`csi_client.go`（`csiClient` +43、`csiDriverClient` +132、`newCsiDriverClient` +192）、`csi_drivers_store.go`（`DriversStore` +36）、`csi_node_updater.go`（`NewCSINodeUpdater` +46）、`nodeinfomanager`（`NewNodeInfoManager` +110）、`pluginmanager`（`PluginManager` +36、`NewPluginManager` +55、`NewWatcher` +42、`NewReconciler` +61）、`volume_manager.go`（`NewVolumeManager` def 199、+60 指向 reconciler 装配行）全部与当前代码吻合，未改。
+- 基准 `8893923→`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15）复核：漂移集中在 `pkg/kubelet/volumemanager/`。**唯一失效锚点** `NewDesiredStateOfWorld`（def 151→**161**，§7 与 §9 流程图已改）；`ActualStateOfWorld` +266、reconciler `Run` +26/`reconcile` +33、operationexecutor `AttachVolume` +773/`MountVolume` +835、`GenerateMountVolumeFunc` +431 经复核未变。CSI 侧 `csi_plugin.go`（`RegisterPlugin` +129、`installDriver` +189、`nodeInfoFromController` +205、`syncNodeInfoFromController` +229、`updateCSIDriver` +261、`VerifyExhaustedResource` +288、`isResourceExhaustError` +330、`validateVersions` +338、`DeRegisterPlugin` +366）、`csi_attacher.go`（`Attach` +63、`WaitForAttach` +146、`MountDevice` +264、`getAttachmentName` +595）、`csi_mounter.go`（`csiMountMgr` +64、`SetUpAt` +103、`NodePublishVolume` 调用点偏移 +198、`TearDownAt` +437）、`csi_client.go`（`csiClient` +43、`csiDriverClient` +132、`newCsiDriverClient` +192）、`csi_drivers_store.go`（`DriversStore` +36）、`csi_node_updater.go`（`NewCSINodeUpdater` +46）、`nodeinfomanager`（`NewNodeInfoManager` +110）、`pluginmanager`（`PluginManager` +36、`NewPluginManager` +55、`NewWatcher` +42、`NewReconciler` +61）、`volume_manager.go`（`NewVolumeManager` def 199、+60 指向 reconciler 装配行）全部与当前代码吻合，未改。
 
 [上一篇](19-kubeadm集群引导.md) · [总目录](README.md) · [下一篇](21-设备插件与网络边界.md)

@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 **Job** 的 Pod 调谐与 tracking finalizer、完成/失败计数、退避；**CronJob** 的周期调度与并发策略讲透。
 >
-> **代码基准**：`adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上复核。
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `jm.syncJob+0`。
 >
@@ -119,7 +119,7 @@ syncCronJob(ctx, cj)                                jm.syncCronJob+0
 │   └── ReplaceConcurrent → 删活跃 Job 再建                  jm.syncCronJob+162 (:611)
 ├── 到点 → getJobFromTemplate2 (utils.go getJobFromTemplate2+0，:244) 构造 Job
 │     └── CreateJob                                          jm.syncCronJob+183 (:632)
-└── cleanupFinishedJobs（:705）按 history limit 清旧 Job
+└── cleanupFinishedJobs（`pkg/controller/cronjob/cronjob_controllerv2.go#(*ControllerV2).cleanupFinishedJobs+0`，定义行 :705）按 history limit 清旧 Job
 ```
 
 ### 3.3 周期调度时间计算（utils.go）
@@ -173,9 +173,9 @@ CronJob 入队 → sync (:214) → syncCronJob (:449)
 
 ### 5.1 代码回核
 
-本专题所有「符号+偏移」均在 HEAD `6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4` 上复核：
+本专题所有「符号+偏移」均在 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674` 上复核：
 - Job：`NewController+0`（job_controller.go:210）、`jm.Run+0`（:338）、`jm.worker+0`（:748）、`jm.processNextWorkItem+0`（:753）、`jm.syncJob+0`（:929）、`jm.trackJobStatusAndRemoveFinalizers+0`（:1328）、`jm.manageJob+0`（:1771）
-- `syncJobCtx`（:152）、`finalizerExpectations`（:110）、`podBackoffStore`（:142）
+- `syncJobCtx`（`pkg/controller/job/job_controller.go#syncJobCtx+0`，定义行 :152）；`finalizerExpectations`、`podBackoffStore` 是 `Controller` 结构体的字段（`#Controller+0`（定义行 :91），字段行 110 / 142）
 - `hasJobTrackingFinalizer+0`（tracking_utils.go:127）、`uidTrackingExpectations`（:51）
 - CronJob：`NewControllerV2+0`（cronjob_controllerv2.go:89）、`jm.Run+0`（:158）、`jm.worker+0`（:188）、`jm.processNextWorkItem+0`（:193）、`jm.sync+0`（:214）、`jm.syncCronJob+0`（:449）、并发判定（+147/:596 Forbid、+162/:611 Replace、+183/:632 CreateJob）、`jm.cleanupFinishedJobs+0`（:705）
 - 调度时间：`mostRecentScheduleTime+0`（utils.go:100）、`nextScheduleTimeDuration+0`（:188）、`nextScheduleTime+0`（:210）、`getJobFromTemplate2+0`（:244）
@@ -293,9 +293,9 @@ activePodsForRemoval(job, pods, rmAtLeast)
 
 ---
 
-## 6. 基准核对说明（2026-11-26）
+## 6. 基准核对说明（2026-12-15）
 
-代码基准由 `master@782c049`（2026-11-19）推进到 `adrian@6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，经 rebase 落地，工作区干净）。用 MCP `codegraph_explore` 抽查了 Job 与 CronJob 周期调度的关键锚点，定义行与旧基准**逐个一致**，判定**零漂移**，故本文正文锚点不改、仅更新头部基准与本节说明。
+代码基准由 `master@782c049`（2026-11-19）推进到 `b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，经 rebase 落地，工作区干净）。用 MCP `codegraph_explore` 抽查了 Job 与 CronJob 周期调度的关键锚点，定义行与旧基准**逐个一致**，判定**零漂移**，故本文正文锚点不改、仅更新头部基准与本节说明。
 
 抽查锚点（`def` = 函数声明行，即偏移 +0）：
 

@@ -4,7 +4,7 @@
 
 > **层级**：第四层——函数级源码解析。
 > **范围**：kubeadm 命令组织、init 阶段工作流、静态 Pod 控制面落盘、join 与 bootstrap token。
-> **基准**：adrian@`6bf0bfd51d78d1b3cb0917dc7001cd2aaf5549d4`（2026-11-26，工作区干净），Go 1.27.4。
+> **基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。
 
 ---
 
@@ -24,6 +24,16 @@ kubeadm 是**引导**（bootstrap）而不是**管理**集群的工具：它把�
 1. **先有 kubelet，再有控制面**：kubeadm 先把控制面组件的 manifests 写到 `/etc/kubernetes/manifests/`，再启动 kubelet。kubelet 的 file source 监控该目录，见到文件即通过 CRI 启动对应组件——控制面是 kubelet「带」出来的，不是 kubeadm 直接 spawn 的。
 2. **证书引导先于正式证书**：kubelet 先用 bootstrap token 向 apiserver 发起 CSR 申请客户端证书，预置的 RBAC（`AutoApproveNodeBootstrapTokens`）自动批准；之后走 `AutoApproveNodeCertificateRotation` 轮转，kubelet 拿到正式证书即脱离 bootstrap 身份。
 3. **init 是确定性的**：同一份 `InitConfiguration` + 同一环境，产出可复现的证书目录与 manifests，便于审计与重放。
+
+### 1.3 预检会为「cgroupDriver 回退」发警告（不阻断）
+
+`kubeadm init` 跑预检时，`ContainerRuntimeVersionCheck` 会问容器运行时是否实现了 CRI 的 `RuntimeConfig` 方法。**没实现不会失败，只发一条 warning**——因为 kubelet 目前还能从自己的 config 里读 `cgroupDriver` 兜底，但这条兜底路已被标记为将移除：
+
+- 检查点：`cmd/kubeadm/app/preflight/checks.go#ContainerRuntimeVersionCheck.Check+0`（定义行 :121）；先调 `IsRuntimeConfigImplemented`（`+8`），返回 false 时进入 warning 分支（`+13`）
+- 文案（`cmd/kubeadm/app/preflight/checks.go#ContainerRuntimeVersionCheck.Check+15`，=第 140 行）：「You must update your container runtime to a version that supports the CRI method RuntimeConfig. **Falling back to using cgroupDriver from kubelet config will be removed in a future release.**」并指向 KEP-4033（group-driver-detection-over-cri）
+- 源码里同时留着 `// TODO: return an error once the kubelet drops the fallback support.` 与 kubeadm issue #3229——**现在是 warning、将来是 error**，同一处代码两种行为只差 kubelet 何时移除兜底
+
+**为什么值得单列：**这条 warning 只出现在运行时较旧的集群上，容易被当成噪音忽略；但它预告的是「升级 kubelet 后 cgroupDriver 配置方式必须变」的破坏性变更。看到这条 warning 应当升级运行时，而不是继续依赖 kubelet config 里的 `cgroupDriver`。
 
 ---
 
@@ -55,7 +65,7 @@ kubeadm 是**引导**（bootstrap）而不是**管理**集群的工具：它把�
 
 #### 函数：Run / NewKubeadmCommand
 **源码：** `cmd/kubeadm/app/kubeadm.go#Run+0`（:32，:47 调 `cmd.NewKubeadmCommand`）/ `cmd/kubeadm/app/cmd/cmd.go#NewKubeadmCommand+0`（:32）
-**子命令注册（`NewKubeadmCommand+51~+62`，`NewKubeadmCommand` 内）：** certs（:83）、completion（:84）、config（:85）、init（:86）、join（:87）、reset（:88）、version（:89）、token（:90）、upgrade（`upgrade.NewCmdUpgrade`，:91）、alpha（:92）、kubeconfig（:94）。
+**子命令注册（`cmd/kubeadm/app/cmd/cmd.go#NewKubeadmCommand+0`（定义行 :32），注册段在 +51~+62，即第 83~94 行）：** certs（:83）、completion（:84）、config（:85）、init（:86）、join（:87）、reset（:88）、version（:89）、token（:90）、upgrade（`upgrade.NewCmdUpgrade`，:91）、alpha（:92）、kubeconfig（:94）。
 
 > **修正说明（相对旧版）**：子命令注册起始由旧文「:82 起」变为 **:83 起**（:83～:94，+1）；旧文把范围写成「:82 ～ +95」，现按逐条 AddCommand 精确列位。
 
@@ -165,7 +175,7 @@ Preflight → ControlPlanePrepare（仅 control-plane 节点）→ CheckEtcd
 | `token.BuildInsecureBootstrapKubeConfig` | 定义 `cmd/kubeadm/app/discovery/token/token.go#BuildInsecureBootstrapKubeConfig+0`（:155）；调用点 `cmd/kubeadm/app/cmd/join.go#joinData.Client+16`（:598，`joinData.Client` 内） | 用 token 建临时 bootstrap kubeconfig |
 | `configutil.FetchInitConfigurationFromCluster` | 定义 `cmd/kubeadm/app/util/config/cluster.go#FetchInitConfigurationFromCluster+0`（:58）；调用点 `cmd/kubeadm/app/cmd/join.go#fetchInitConfiguration+4`（:722） | 拉集群配置（API bind 端口、版本） |
 | `CreateBootstrapConfigMapIfNotExists` | `cmd/kubeadm/app/phases/bootstraptoken/clusterinfo/clusterinfo.go#CreateBootstrapConfigMapIfNotExists+0`（:42） | 建 `cluster-info` ConfigMap |
-| `NewKubeletStartPhase` | `cmd/kubeadm/app/cmd/phases/join/kubelet.go#NewKubeletStartPhase+0`（:50） | TryStopKubelet → WriteInstanceConfigToDisk/WriteConfigToDisk → kubeletphase.TryStartKubelet（`NewKubeletStartPhase+180`，调用点） |
+| `NewKubeletStartPhase` | `cmd/kubeadm/app/cmd/phases/join/kubelet.go#NewKubeletStartPhase+0`（:50） | TryStopKubelet → WriteInstanceConfigToDisk/WriteConfigToDisk → kubeletphase.TryStartKubelet（`#runKubeletStartJoinPhase+124`（定义行 :106），调用点） |
 
 > **修正说明（相对旧版）**：`BuildInsecureBootstrapKubeConfig` 与 `FetchInitConfigurationFromCluster` 的**定义**均不在 join.go 内——分别迁移至 `discovery/token/token.go#BuildInsecureBootstrapKubeConfig+0` 与 `util/config/cluster.go#FetchInitConfigurationFromCluster+0`，join.go 的调用点分别为 `joinData.Client+16`（:598）与 `fetchInitConfiguration+4`（:722）——均不在 `newCmdJoin` 体内（旧文按「join.go 内定义」且归到 `newCmdJoin` 偏移需更正）。
 

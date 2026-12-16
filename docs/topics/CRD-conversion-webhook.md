@@ -2,7 +2,7 @@
 
 # CRD conversion webhook
 
-> **代码基准**：`adrian@95f66635edfbfdd8778a63cfb44557105a2e7432`（2026-11-26，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.4。全部「符号+偏移」在当前工作区复核。
+> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5。全部「符号+偏移」在当前工作区复核。
 > **范围**：覆盖 CRD **多版本转换**——`Converter` 工厂与策略分派、webhook 转换器调用链、safe/unsafe 包装、转换后校验、失败分类。**不覆盖** CRD 建立与懒分发（见 [CRD建立与懒分发](CRD建立与懒分发.md)）、聚合层代理（见 [17-CRD扩展与聚合层](../sourceReader/17-CRD扩展与聚合层.md)、[aggregator代理转发](aggregator代理转发.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取。
 > **事实红线**：生产实测与代码推断分开标注；未实测项标 `[待运行验证]`。
@@ -116,7 +116,7 @@ flowchart TD
 
 构造 `CRConverterFactory`，持有 serviceResolver（解析 conversion webhook Service）与 authResolver。
 
-### 2.2 `NewConverter`——策略分派（`m.NewConverter+0`）
+### 2.2 `NewConverter`——策略分派（`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*CRConverterFactory).NewConverter+0`（定义行 :56））
 
 ```text
 NewConverter(crd) → (safe, unsafe)                m.NewConverter+0
@@ -146,7 +146,7 @@ NewConverter(crd) → (safe, unsafe)                m.NewConverter+0
 - `webhookClientConfigForCRD+0`：从 CRD spec 解析 webhook 的 ClientConfig。
 - `f.NewWebhookConverter+0`：为单个 CRD 构造 `webhookConverter`。
 
-### 3.2 `webhookConverter.Convert`——调 webhook 转换（`c.Convert+0`）
+### 3.2 `webhookConverter.Convert`——调 webhook 转换（`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#(*webhookConverter).Convert+0`（定义行 :236））
 
 ```text
 Convert(in, toGV)                                 c.Convert+0
@@ -176,7 +176,7 @@ Convert(in, toGV)                                 c.Convert+0
 
 ## 4. 开发视角：safe/unsafe 包装（`converter.go`）
 
-### 4.1 `crConverter.ConvertToVersion`（`c.ConvertToVersion+0`）
+### 4.1 `crConverter.ConvertToVersion`（`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*crConverter).ConvertToVersion+0`（定义行 :175））
 
 ```text
 ConvertToVersion(in, target)
@@ -187,9 +187,9 @@ ConvertToVersion(in, target)
 
 ### 4.2 `safeConverterWrapper`——**仅在 webhook 路径先拷贝**（订正旧版）
 
-- `c.ConvertFieldLabel+0`（`safeConverterWrapper`，`+0`）：直接委托 unsafe converter。
-- `c.Convert+0`（`+0`）：直接委托 unsafe converter（字段标签/Convert 不拷贝）。
-- `c.ConvertToVersion+0`（`+0`）：**webhook 路径**先 `DeepCopy` 再委托，避免就地转换污染原对象；**scheme 内置转换路径不拷贝**。
+- `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*safeConverterWrapper).ConvertFieldLabel+0`（定义行 :218）：直接委托 unsafe converter。
+- `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*safeConverterWrapper).Convert+0`（定义行 :223）：直接委托 unsafe converter（字段标签/Convert 不拷贝）。
+- `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*safeConverterWrapper).ConvertToVersion+0`（定义行 :232）：**webhook 路径**先 `DeepCopy` 再委托，避免就地转换污染原对象；**scheme 内置转换路径不拷贝**。
 
 > 订正：旧版写「safe 包装无条件先 copy」，实际拷贝只发生在会就地修改的 webhook 转换路径。
 
@@ -220,9 +220,9 @@ ConvertToVersion(in, target)
 
 | 保证 | 锚点 | 为什么必须保持 |
 |---|---|---|
-| 策略分派 | `m.NewConverter+0`（None→nop / Webhook→webhook / 其它报错） | 单版本不调 webhook（省开销）；未知策略快速失败 |
+| 策略分派 | `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*CRConverterFactory).NewConverter+0`（定义行 :56）（None→nop / Webhook→webhook / 其它报错） | 单版本不调 webhook（省开销）；未知策略快速失败 |
 | 仅 webhook 路径先拷贝 | `safeConverterWrapper.ConvertToVersion+0` | 就地转换不污染原对象；内置转换不多余拷贝 |
-| 空对象不调 webhook | `c.Convert+0`（isEmptyUnstructuredObject 特判） | 避免高频无意义往返 |
+| 空对象不调 webhook | `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#(*webhookConverter).Convert+0`（定义行 :236）（isEmptyUnstructuredObject 特判） | 避免高频无意义往返 |
 | 转换后校验 | `validateConvertedObject+0` | meta 关键字段不变，防篡改 |
 | metadata 还原 | `restoreObjectMeta+0` | webhook 不能改 name/uid/ownerRefs |
 | batch 转换 | `getObjectsToConvert+0` | List 场景减少 webhook 往返 |
@@ -232,11 +232,14 @@ ConvertToVersion(in, target)
 
 ## 7. 验证与边界
 
-### 7.1 代码回核（当前工作区 HEAD `95f66635edf`）
+### 7.1 代码回核（当前工作区 HEAD `b58559745824becd5d88c9aeda9a45c8e4b9d674`）
 
-- `conversion/webhook_converter.go`：`newWebhookConverterFactory+0`(def 48)、`webhookClientConfigForCRD+0`(78)、`f.NewWebhookConverter+0`(107)、`getObjectsToConvert+0`(126)、`createConversionReviewObjects+0`(145)、`getConvertedObjectsFromResponse+0`(186)、`c.Convert+0`(236)、`validateConvertedObject+0`(392)、`restoreObjectMeta+0`(409)、`isEmptyUnstructuredObject+0`(483)
-- `conversion/converter.go`：`NewCRConverterFactory+0`(45)、`m.NewConverter+0`(56)、`c.ConvertFieldLabel+0`(crConverter,122)、`c.Convert+0`(crConverter,137)、`c.ConvertToVersion+0`(crConverter,175)、`c.ConvertFieldLabel+0`(safeConverterWrapper,218)、`c.Convert+0`(safeConverterWrapper,223)、`c.ConvertToVersion+0`(safeConverterWrapper,232)
-- `conversion/nop_converter.go`：`type nopConverter`(26)、`Convert+0`(32)
+- `conversion/webhook_converter.go`：`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#newWebhookConverterFactory+0`（定义行 :48）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#webhookClientConfigForCRD+0`（定义行 :78）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#(*webhookConverterFactory).NewWebhookConverter+0`（定义行 :107）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#getObjectsToConvert+0`（定义行 :126）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#createConversionReviewObjects+0`（定义行 :145）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#getConvertedObjectsFromResponse+0`（定义行 :186）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#(*webhookConverter).Convert+0`（定义行 :236）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#validateConvertedObject+0`（定义行 :392）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#restoreObjectMeta+0`（定义行 :409）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/webhook_converter.go#isEmptyUnstructuredObject+0`（定义行 :483）
+- `conversion/converter.go`：
+  - `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#NewCRConverterFactory+0`(45)、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*CRConverterFactory).NewConverter+0`(56)
+  - `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*crConverter).ConvertFieldLabel+0`(122)、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*crConverter).Convert+0`(137)、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*crConverter).ConvertToVersion+0`(175)
+  - `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*safeConverterWrapper).ConvertFieldLabel+0`(218)、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*safeConverterWrapper).Convert+0`(223)、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/converter.go#(*safeConverterWrapper).ConvertToVersion+0`(232)
+- `conversion/nop_converter.go`：`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/nop_converter.go#nopConverter+0`（定义行 :26）、`staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/conversion/nop_converter.go#(*nopConverter).Convert+0`（定义行 :32）
 
 > **勘误（两处）**：① 旧版路径写成 `pkg/apiserver/customresource/`，实际为 `pkg/apiserver/conversion/`；② 旧版写「None 策略仅结构相同版本间转换」——`None` 分支（`m.NewConverter+8~+9`）直接用 `nopConverter`，无结构比较逻辑。
 
