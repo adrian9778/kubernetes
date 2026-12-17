@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"go.uber.org/goleak"
 
 	v1 "k8s.io/api/core/v1"
 	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
@@ -3834,10 +3835,9 @@ func TestFilterPlugins(t *testing.T) {
 
 func TestPostFilterPlugins(t *testing.T) {
 	tests := []struct {
-		name        string
-		skipPlugins bool
-		plugins     []*TestPlugin
-		wantStatus  *fwk.Status
+		name       string
+		plugins    []*TestPlugin
+		wantStatus *fwk.Status
 	}{
 		{
 			name: "a single plugin makes a Pod schedulable",
@@ -3848,21 +3848,6 @@ func TestPostFilterPlugins(t *testing.T) {
 				},
 			},
 			wantStatus: fwk.NewStatus(fwk.Success, injectReason),
-		},
-		{
-			name:        "skips all post filters if state has SkipPostFilterPlugins",
-			skipPlugins: true,
-			plugins: []*TestPlugin{
-				{
-					name: "TestPlugin1",
-					inj:  injectedResult{PostFilterStatus: int(fwk.Unschedulable)},
-				},
-				{
-					name: "TestPlugin2",
-					inj:  injectedResult{PostFilterStatus: int(fwk.Success)},
-				},
-			},
-			wantStatus: fwk.NewStatus(fwk.Unschedulable, "All PostFilter plugins are skipped"),
 		},
 		{
 			name: "plugin1 failed to make a Pod schedulable, followed by plugin2 which makes the Pod schedulable",
@@ -3967,7 +3952,6 @@ func TestPostFilterPlugins(t *testing.T) {
 				_ = f.Close()
 			}()
 			state := framework.NewCycleState()
-			state.SetSkipAllPostFilterPlugins(tt.skipPlugins)
 			_, gotStatus := f.RunPostFilterPlugins(ctx, state, pod, nil)
 
 			if diff := cmp.Diff(tt.wantStatus, gotStatus, statusCmpOpts...); diff != "" {
@@ -6012,10 +5996,11 @@ func TestRunPlacementScorePlugins(t *testing.T) {
 	placements := []*fwk.Placement{{}, {}, {}}
 
 	tests := []struct {
-		name           string
-		plugins        []testPlacementScorePlugin
-		wantScore      []fwk.PlacementPluginScores
-		wantStatusCode fwk.Code
+		name            string
+		plugins         []testPlacementScorePlugin
+		canceledContext bool
+		wantScore       []fwk.PlacementPluginScores
+		wantStatusCode  fwk.Code
 	}{
 		{
 			name: "all success",
@@ -6212,6 +6197,28 @@ func TestRunPlacementScorePlugins(t *testing.T) {
 			},
 			wantStatusCode: fwk.Error,
 		},
+		{
+			name:            "canceled context, no plugins",
+			plugins:         []testPlacementScorePlugin{},
+			canceledContext: true,
+			wantStatusCode:  fwk.Error,
+		},
+		{
+			name: "canceled context",
+			plugins: []testPlacementScorePlugin{
+				{
+					name:   "plugin1",
+					weight: 1,
+					results: map[*fwk.Placement]placementScoreResult{
+						placements[0]: {score: 0, status: nil},
+						placements[1]: {score: 50, status: nil},
+						placements[2]: {score: 100, status: nil},
+					},
+				},
+			},
+			canceledContext: true,
+			wantStatusCode:  fwk.Error,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -6237,6 +6244,11 @@ func TestRunPlacementScorePlugins(t *testing.T) {
 			for i := range placements {
 				assumedPlacements[i] = &fwk.PodGroupAssignments{Placement: placements[i]}
 				placementStates[i] = framework.NewCycleState()
+			}
+			if tt.canceledContext {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
 			}
 
 			result, status := fw.RunPlacementScorePlugins(ctx, framework.NewCycleState(), nil, assumedPlacements, placementStates)
@@ -6492,4 +6504,57 @@ func pluginNames[T fwk.Plugin](plugins []T) []string {
 		names = append(names, pl.Name())
 	}
 	return names
+}
+
+func TestNewFrameworkWithMetricsRecorderNoLeak(t *testing.T) {
+	ignore := goleak.IgnoreCurrent()
+
+	_, ctx := ktesting.NewTestContext(t)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	customRecorder := &metrics.MetricAsyncRecorder{}
+	f, err := NewFramework(ctx, Registry{}, nil, WithMetricsRecorder(customRecorder))
+	if err != nil {
+		t.Fatalf("NewFramework failed: %v", err)
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("framework Close failed: %v", err)
+		}
+	}()
+
+	if got := f.(*frameworkImpl).metricsRecorder; got != customRecorder {
+		t.Fatalf("metricsRecorder = %p, want custom recorder %p", got, customRecorder)
+	}
+
+	// Verify before canceling ctx that no default MetricAsyncRecorder goroutine was spawned.
+	goleak.VerifyNone(t, ignore)
+}
+
+func TestNewFrameworkDefaultMetricsRecorder(t *testing.T) {
+	ignore := goleak.IgnoreCurrent()
+
+	_, ctx := ktesting.NewTestContext(t)
+	ctx, cancel := context.WithCancel(ctx)
+
+	f, err := NewFramework(ctx, Registry{}, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("NewFramework failed: %v", err)
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("framework Close failed: %v", err)
+		}
+	}()
+
+	if f.(*frameworkImpl).metricsRecorder == nil {
+		cancel()
+		t.Fatal("expected default metricsRecorder to be initialized, got nil")
+	}
+
+	cancel()
+	WaitForShutdown(f)
+	goleak.VerifyNone(t, ignore)
 }

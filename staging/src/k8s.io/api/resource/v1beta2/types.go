@@ -22,7 +22,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -150,7 +149,7 @@ type ResourceSliceSpec struct {
 	//
 	// +optional
 	// +oneOf=NodeSelection
-	AllNodes *bool `json:"allNodes,omitempty" protobuf:"bytes,5,opt,name=allNodes"`
+	AllNodes *bool `json:"allNodes,omitempty" protobuf:"varint,5,opt,name=allNodes"`
 
 	// devices lists some or all of the devices in this pool.
 	//
@@ -174,7 +173,7 @@ type ResourceSliceSpec struct {
 	// +optional
 	// +oneOf=NodeSelection
 	// +featureGate=DRAPartitionableDevices
-	PerDeviceNodeSelection *bool `json:"perDeviceNodeSelection,omitempty" protobuf:"bytes,7,name=perDeviceNodeSelection"`
+	PerDeviceNodeSelection *bool `json:"perDeviceNodeSelection,omitempty" protobuf:"varint,7,name=perDeviceNodeSelection"`
 
 	// sharedCounters defines a list of counter sets, each of which
 	// has a name and a list of counters available.
@@ -307,7 +306,7 @@ type ResourcePool struct {
 	// in an incomplete state.
 	//
 	// +required
-	Generation int64 `json:"generation" protobuf:"bytes,2,name=generation"`
+	Generation int64 `json:"generation" protobuf:"varint,2,name=generation"`
 
 	// resourceSliceCount is the total number of ResourceSlices in the pool at this
 	// generation number. Must be greater than zero.
@@ -316,7 +315,7 @@ type ResourcePool struct {
 	// belonging to the same pool.
 	//
 	// +required
-	ResourceSliceCount int64 `json:"resourceSliceCount" protobuf:"bytes,3,name=resourceSliceCount"`
+	ResourceSliceCount int64 `json:"resourceSliceCount" protobuf:"varint,3,name=resourceSliceCount"`
 }
 
 const ResourceSliceMaxSharedCapacity = 128
@@ -329,7 +328,10 @@ const ResourceSliceMaxDevices = 128
 // - list attributes (DRAListTypeAttributes feature gate)
 const ResourceSliceMaxDevicesWithAdvancedFeatures = 64
 
-const PoolNameMaxLength = validation.DNS1123SubdomainMaxLength // Same as for a single node name.
+// PoolNameMaxLength is the maximum length of a resource pool name, matching
+// [k8s.io/apimachinery/pkg/util/validation.DNS1123SubdomainMaxLength] (same as for a single node name).
+const PoolNameMaxLength int = 253
+
 const BindingConditionsMaxSize = 4
 const BindingFailureConditionsMaxSize = 4
 
@@ -429,7 +431,7 @@ type Device struct {
 	// +optional
 	// +oneOf=DeviceNodeSelection
 	// +featureGate=DRAPartitionableDevices
-	AllNodes *bool `json:"allNodes,omitempty" protobuf:"bytes,7,opt,name=allNodes"`
+	AllNodes *bool `json:"allNodes,omitempty" protobuf:"varint,7,opt,name=allNodes"`
 
 	// taints if specified, these are the driver-defined taints.
 	//
@@ -493,7 +495,7 @@ type Device struct {
 	//
 	// +optional
 	// +featureGate=DRAConsumableCapacity
-	AllowMultipleAllocations *bool `json:"allowMultipleAllocations,omitempty" protobuf:"bytes,12,opt,name=allowMultipleAllocations"`
+	AllowMultipleAllocations *bool `json:"allowMultipleAllocations,omitempty" protobuf:"varint,12,opt,name=allowMultipleAllocations"`
 
 	// NodeAllocatableResourceMappings is tombstoned as it got replaced with NodeAllocatableResources.
 	// NodeAllocatableResourceMappings map[v1.ResourceName]NodeAllocatableResourceMapping `json:"nodeAllocatableResourceMappings,omitempty" protobuf:"bytes,13,opt,name=nodeAllocatableResourceMappings"`
@@ -1472,7 +1474,7 @@ type ExactDeviceRequest struct {
 	//
 	// +optional
 	// +oneOf=AllocationMode
-	Count int64 `json:"count,omitempty" protobuf:"bytes,4,opt,name=count"`
+	Count int64 `json:"count,omitempty" protobuf:"varint,4,opt,name=count"`
 
 	// adminAccess indicates that this is a claim for administrative access
 	// to the device(s). Claims with AdminAccess are expected to be used for
@@ -1486,7 +1488,7 @@ type ExactDeviceRequest struct {
 	//
 	// +optional
 	// +featureGate=DRAAdminAccess
-	AdminAccess *bool `json:"adminAccess,omitempty" protobuf:"bytes,5,opt,name=adminAccess"`
+	AdminAccess *bool `json:"adminAccess,omitempty" protobuf:"varint,5,opt,name=adminAccess"`
 
 	// tolerations if specified, the request's tolerations.
 	//
@@ -1632,7 +1634,7 @@ type DeviceSubRequest struct {
 	//
 	// +optional
 	// +oneOf=AllocationMode
-	Count int64 `json:"count,omitempty" protobuf:"bytes,5,opt,name=count"`
+	Count int64 `json:"count,omitempty" protobuf:"varint,5,opt,name=count"`
 
 	// tolerations if specified, the request's tolerations.
 	//
@@ -2364,7 +2366,7 @@ type DeviceRequestAllocationResult struct {
 	//
 	// +optional
 	// +featureGate=DRAAdminAccess
-	AdminAccess *bool `json:"adminAccess,omitempty" protobuf:"bytes,5,opt,name=adminAccess"`
+	AdminAccess *bool `json:"adminAccess,omitempty" protobuf:"varint,5,opt,name=adminAccess"`
 
 	// tolerations is a copy of all tolerations specified in the request at the time
 	// when the device got allocated.

@@ -27,6 +27,7 @@ import (
 	v1beta1 "k8s.io/api/coordination/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apimachinery/pkg/util/wait"
 	genericfeatures "k8s.io/apiserver/pkg/features"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -55,6 +56,8 @@ func TestSingleLeaseCandidate(t *testing.T) {
 			expectedHolderIdentity: ptr.To("foo1"),
 		},
 	}
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
 
 	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
@@ -94,6 +97,8 @@ func TestSingleLeaseCandidateUsingThirdPartyStrategy(t *testing.T) {
 			expectedHolderIdentity: nil,
 		},
 	}
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
 	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
 	server, err := apiservertesting.StartTestServer(t, apiservertesting.NewDefaultTestServerOptions(), flags, framework.SharedEtcd())
@@ -130,6 +135,8 @@ func TestMultipleLeaseCandidate(t *testing.T) {
 			expectedHolderIdentity: ptr.To("baz3"),
 		},
 	}
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
 
 	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
@@ -172,6 +179,8 @@ func TestMultipleLeaseCandidateUsingThirdPartyStrategy(t *testing.T) {
 			expectedHolderIdentity: nil,
 		},
 	}
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
 	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
 
@@ -200,6 +209,8 @@ func TestMultipleLeaseCandidateUsingThirdPartyStrategy(t *testing.T) {
 
 func TestLeaseSwapIfBetterAvailable(t *testing.T) {
 	tCtx := ktesting.Init(t)
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
 
 	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
@@ -222,6 +233,8 @@ func TestLeaseSwapIfBetterAvailable(t *testing.T) {
 // TestUpgradeSkew tests that a legacy client and a CLE aware client operating on the same lease do not cause errors
 func TestUpgradeSkew(t *testing.T) {
 	tCtx := ktesting.Init(t)
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
 
 	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
@@ -245,14 +258,21 @@ func TestUpgradeSkew(t *testing.T) {
 }
 
 func TestLeaseCandidateCleanup(t *testing.T) {
+	// v1beta1 LeaseCandidate is no longer served after 1.38.
+	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MajorMinor(1, 38))
 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, genericfeatures.CoordinatedLeaderElection, true)
-	apiserver.LeaseCandidateGCPeriod = 1 * time.Second
+	apiserver.LeaseCandidateGCPeriod = 500 * time.Millisecond
 
 	defer func() {
 		apiserver.LeaseCandidateGCPeriod = 30 * time.Minute
 	}()
 
-	flags := []string{fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion)}
+	flags := []string{
+		fmt.Sprintf("--runtime-config=%s=true", v1beta1.SchemeGroupVersion),
+		"--coordinated-leadership-lease-duration=5s",
+		"--coordinated-leadership-renew-deadline=3s",
+		"--coordinated-leadership-retry-period=1s",
+	}
 	server, err := apiservertesting.StartTestServer(t, apiservertesting.NewDefaultTestServerOptions(), flags, framework.SharedEtcd())
 	if err != nil {
 		t.Fatal(err)
@@ -277,13 +297,13 @@ func TestLeaseCandidateCleanup(t *testing.T) {
 			PingTime:         &metav1.MicroTime{Time: time.Now().Add(-1 * time.Hour)},
 		},
 	}
-	ctx := context.Background()
-	_, err = clientset.CoordinationV1beta1().LeaseCandidates("default").Create(ctx, expiredLC, metav1.CreateOptions{})
+	tCtx := ktesting.Init(t)
+	_, err = clientset.CoordinationV1beta1().LeaseCandidates("default").Create(tCtx, expiredLC, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	err = wait.PollUntilContextTimeout(ctx, 1000*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (done bool, err error) {
+	err = wait.PollUntilContextTimeout(tCtx, 200*time.Millisecond, wait.ForeverTestTimeout, true, func(ctx context.Context) (done bool, err error) {
 		_, err = clientset.CoordinationV1beta1().LeaseCandidates("default").Get(ctx, "expired", metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			return true, nil
@@ -291,7 +311,7 @@ func TestLeaseCandidateCleanup(t *testing.T) {
 		return false, nil
 	})
 	if err != nil {
-		t.Fatalf("Timieout waiting for lease gc")
+		t.Fatalf("Timeout waiting for leasecandidate gc: %v", err)
 	}
 
 }
