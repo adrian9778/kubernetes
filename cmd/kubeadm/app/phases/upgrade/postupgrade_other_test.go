@@ -1,7 +1,7 @@
-//go:build !go1.19
+//go:build !windows
 
 /*
-Copyright 2022 The Kubernetes Authors.
+Copyright The Kubernetes Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,8 +16,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package cmd
+package upgrade
 
-func shouldSkipOnLookPathErr(err error) bool {
-	return err != nil
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func setupInvalidStatKubeletDir(t *testing.T) string {
+	t.Helper()
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notADir, []byte("not a directory"), 0644); err != nil {
+		t.Fatalf("failed to create %s: %v", notADir, err)
+	}
+	return filepath.Join(notADir, "kubelet")
 }

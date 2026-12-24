@@ -327,7 +327,7 @@ const (
 	MinExternalEtcdVersion = "3.5.24-0"
 
 	// DefaultEtcdVersion indicates the default etcd version that kubeadm uses
-	DefaultEtcdVersion = "3.7.3-0"
+	DefaultEtcdVersion = "3.7.5-0"
 
 	// Etcd defines variable used internally when referring to etcd component
 	Etcd = "etcd"
@@ -513,9 +513,9 @@ var (
 	// tested with, per the etcd and Kubernetes version matrix:
 	// https://github.com/etcd-io/etcd/blob/main/Documentation/contributor-guide/dependency_management.md#etcd-and-kubernetes-version-matrix
 	SupportedEtcdVersion = map[uint8]string{
-		35: "3.7.3-0",
-		36: "3.7.3-0",
-		37: "3.7.3-0",
+		37: "3.7.5-0",
+		38: "3.7.5-0",
+		39: "3.7.5-0",
 	}
 
 	// KubeadmCertsClusterRoleName sets the name for the ClusterRole that allows
@@ -719,4 +719,21 @@ func GetAPIServerVirtualIP(svcSubnetList string) (net.IP, error) {
 		return nil, errors.Wrapf(err, "unable to get the first IP address from the given CIDR: %s", svcSubnet.String())
 	}
 	return internalAPIServerVirtualIP, nil
+}
+
+// OverrideVersionsForTest replaces MinimumControlPlaneVersion and CurrentKubernetesVersion
+// (nil leaves a value unchanged) and returns a function that restores the originals,
+// e.g. for t.Cleanup. It modifies globals without locking, so callers must not run in parallel.
+// It must only be used from tests.
+func OverrideVersionsForTest(minControlPlane, current *version.Version) (restore func()) {
+	origMin, origCurrent := MinimumControlPlaneVersion, CurrentKubernetesVersion
+	if minControlPlane != nil {
+		MinimumControlPlaneVersion = minControlPlane
+	}
+	if current != nil {
+		CurrentKubernetesVersion = current
+	}
+	return func() {
+		MinimumControlPlaneVersion, CurrentKubernetesVersion = origMin, origCurrent
+	}
 }

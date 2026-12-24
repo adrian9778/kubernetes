@@ -36,7 +36,7 @@ dependencies:
 
   # CRI Tools
   - name: "crictl"
-    version: 1.37.0
+    version: 1.38.0
     refPaths:
     - path: cluster/gce/windows/k8s-node-setup.psm1
       match: CRICTL_VERSION =
@@ -52,7 +52,7 @@ dependencies:
 
   # etcd
   - name: "etcd"
-    version: 3.7.3
+    version: 3.7.5
     refPaths:
     - path: cluster/gce/manifests/etcd.manifest
       match: etcd_docker_tag|etcd_version

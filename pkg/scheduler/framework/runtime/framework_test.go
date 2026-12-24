@@ -1522,6 +1522,84 @@ func TestNewFramework_RankNodes(t *testing.T) {
 	}
 }
 
+type mockSigningRankNodesPlugin struct {
+	mockRankNodesPlugin
+}
+
+func (p *mockSigningRankNodesPlugin) SignPod(_ context.Context, pod *v1.Pod) ([]fwk.SignFragment, *fwk.Status) {
+	return []fwk.SignFragment{{Key: "tier", Value: pod.Labels["tier"]}}, nil
+}
+
+func TestSignPod_RankNodesPlugin(t *testing.T) {
+	tests := []struct {
+		name       string
+		signPlugin bool
+		podA       *v1.Pod
+		podB       *v1.Pod
+		wantSignA  bool
+	}{
+		{
+			name:      "RankNodesPlugin without SignPlugin disables signatures",
+			podA:      &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p1"}},
+			wantSignA: false,
+		},
+		{
+			name:       "RankNodesPlugin SignPod fragments distinguish pods",
+			signPlugin: true,
+			podA:       &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p1", Labels: map[string]string{"tier": "a"}}},
+			podB:       &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p2", Labels: map[string]string{"tier": "b"}}},
+			wantSignA:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
+				features.GenericWorkload:       true,
+				features.OpportunisticBatching: true,
+			})
+			_, ctx := ktesting.NewTestContext(t)
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+
+			const pluginName = names.DefaultPreemption
+			reg := Registry{
+				pluginName: func(_ context.Context, _ runtime.Object, _ fwk.Handle) (fwk.Plugin, error) {
+					base := mockRankNodesPlugin{name: pluginName}
+					if !tc.signPlugin {
+						return &base, nil
+					}
+					return &mockSigningRankNodesPlugin{mockRankNodesPlugin: base}, nil
+				},
+			}
+			profile := config.KubeSchedulerProfile{
+				Plugins: &config.Plugins{
+					PodGroupPostFilter: config.PluginSet{Enabled: []config.Plugin{{Name: pluginName}}},
+					Reserve:            config.PluginSet{Enabled: []config.Plugin{{Name: pluginName}}},
+				},
+			}
+			f, err := newFrameworkWithQueueSortAndBind(ctx, reg, profile)
+			if err != nil {
+				t.Fatalf("Failed to create framework: %v", err)
+			}
+
+			sigA := f.SignPod(ctx, tc.podA)
+			if (sigA != nil) != tc.wantSignA {
+				t.Fatalf("SignPod(podA) = %v, want non-nil = %v", sigA, tc.wantSignA)
+			}
+			if tc.podB != nil {
+				sigB := f.SignPod(ctx, tc.podB)
+				if sigB == nil {
+					t.Fatalf("SignPod(podB) = nil, want non-nil")
+				}
+				if cmp.Equal(sigA, sigB) {
+					t.Errorf("SignPod(podA) and SignPod(podB) produced identical signatures: %s", sigA)
+				}
+			}
+		})
+	}
+}
+
 func TestRunRankNodesPlugins(t *testing.T) {
 	n1 := framework.NewNodeInfo()
 	n1.SetNode(&v1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node1"}})
@@ -6557,4 +6635,104 @@ func TestNewFrameworkDefaultMetricsRecorder(t *testing.T) {
 	cancel()
 	WaitForShutdown(f)
 	goleak.VerifyNone(t, ignore)
+}
+
+// closableTestPlugin is a minimal QueueSort plugin implementing io.Closer so
+// tests can observe whether NewFramework closes already-initialized plugins on
+// initialization failure.
+type closableTestPlugin struct {
+	name   string
+	closed bool
+}
+
+func (p *closableTestPlugin) Name() string { return p.name }
+
+func (p *closableTestPlugin) Less(fwk.QueuedEntityInfo, fwk.QueuedEntityInfo) bool { return false }
+
+func (p *closableTestPlugin) Close() error {
+	p.closed = true
+	return nil
+}
+
+// TestNewFrameworkClosesPluginsOnFactoryError registers two plugins where the
+// first factory call succeeds with a closable plugin and the second fails, then
+// verifies NewFramework closes the already-initialized plugin before returning.
+func TestNewFrameworkClosesPluginsOnFactoryError(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Map iteration order over Registry is randomized; succeed on the first
+	// factory call and fail on the second so one closable plugin is always
+	// initialized before the error occurs.
+	errFactory := errors.New("factory boom")
+	var created []*closableTestPlugin
+	factory := func(name string) PluginFactory {
+		return func(_ context.Context, _ runtime.Object, _ fwk.Handle) (fwk.Plugin, error) {
+			if len(created) == 0 {
+				pl := &closableTestPlugin{name: name}
+				created = append(created, pl)
+				return pl, nil
+			}
+			return nil, errFactory
+		}
+	}
+	r := Registry{
+		"PluginA": factory("PluginA"),
+		"PluginB": factory("PluginB"),
+	}
+	profile := &config.KubeSchedulerProfile{
+		SchedulerName: "test-profile",
+		Plugins: &config.Plugins{
+			QueueSort: config.PluginSet{Enabled: []config.Plugin{{Name: "PluginA"}}},
+			Bind:      config.PluginSet{Enabled: []config.Plugin{{Name: "PluginB"}}},
+		},
+	}
+
+	f, err := NewFramework(ctx, r, profile)
+	if !errors.Is(err, errFactory) {
+		t.Fatalf("NewFramework() error = %v, want %v", err, errFactory)
+	}
+	if f != nil {
+		t.Errorf("NewFramework() returned non-nil framework on error")
+	}
+	if len(created) != 1 || !created[0].closed {
+		t.Errorf("expected initialized plugin to be closed on later factory failure (created=%d)", len(created))
+	}
+}
+
+// TestNewFrameworkClosesPluginsOnValidationError initializes a closable
+// QueueSort plugin in a profile that omits any Bind plugin. After all plugin
+// factories succeed, NewFramework rejects the profile because every profile
+// requires at least one Bind plugin, and must close the initialized plugin.
+func TestNewFrameworkClosesPluginsOnValidationError(t *testing.T) {
+	_, ctx := ktesting.NewTestContext(t)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	closable := &closableTestPlugin{name: "ClosableQueueSort"}
+	r := Registry{
+		"ClosableQueueSort": func(_ context.Context, _ runtime.Object, _ fwk.Handle) (fwk.Plugin, error) {
+			return closable, nil
+		},
+	}
+	// Profile intentionally omits Bind plugins so all plugin factories succeed
+	// and NewFramework fails during post-factory extension-point validation.
+	profile := &config.KubeSchedulerProfile{
+		SchedulerName: "test-profile",
+		Plugins: &config.Plugins{
+			QueueSort: config.PluginSet{Enabled: []config.Plugin{{Name: "ClosableQueueSort"}}},
+		},
+	}
+
+	f, err := NewFramework(ctx, r, profile)
+	if err == nil {
+		t.Fatalf("NewFramework() succeeded, want missing bind plugin error")
+	}
+	if f != nil {
+		t.Errorf("NewFramework() returned non-nil framework on error")
+	}
+	if !closable.closed {
+		t.Errorf("expected initialized plugin to be closed on validation failure")
+	}
 }

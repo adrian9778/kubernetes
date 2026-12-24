@@ -1,4 +1,4 @@
-//go:build !go1.27
+//go:build windows
 
 /*
 Copyright The Kubernetes Authors.
@@ -16,11 +16,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package runtime
+package upgrade
 
-import "reflect"
+import (
+	"path/filepath"
+	"testing"
+)
 
-func isInlinedFromTag(fieldType reflect.StructField, tagName string, tagDirectives []string) bool {
-	// go <1.27 doesn't honor ",inline"
-	return false
+func setupInvalidStatKubeletDir(t *testing.T) string {
+	t.Helper()
+	// Reserved characters like ":" trigger ERROR_INVALID_NAME and os.IsNotExist()
+	// in Go returns false, which satisfies the test outcome.
+	return filepath.Join(t.TempDir(), "invalid:dir")
 }

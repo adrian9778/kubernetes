@@ -20,6 +20,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"math/rand"
+	"slices"
+	"sync/atomic"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
@@ -35,6 +39,7 @@ type batchHandle interface {
 	SnapshotSharedLister() fwk.SharedLister
 	NominatedNodeName(pod *v1.Pod) string
 	RunFilterPlugins(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodeInfo fwk.NodeInfo) *fwk.Status
+	RunRankNodesPlugins(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodes []fwk.NodeInfo) ([]framework.NodeWithRank, *fwk.Status)
 	RunPreScorePlugins(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodes []fwk.NodeInfo) *fwk.Status
 	RunRawScorePlugins(ctx context.Context, state fwk.CycleState, pod *v1.Pod, nodeInfo fwk.NodeInfo) ([]fwk.PluginScore, *fwk.Status)
 	NormalizeScores(ctx context.Context, state fwk.CycleState, pod *v1.Pod, scores []fwk.NodePluginScores) *fwk.Status
@@ -49,6 +54,10 @@ type OpportunisticBatch struct {
 	maxBatchAge time.Duration
 	disabled    bool
 
+	// ranksInvalidated tells that a plugin reported changed node ranks since the last hint.
+	// Unlike the rest of the batch it is atomic, because plugins may report from binding cycles.
+	ranksInvalidated atomic.Bool
+
 	// Used primarily for tests, count the total pods we
 	// have successfully batched.
 	batchedPods int64
@@ -60,6 +69,11 @@ type batchState struct {
 	signature    fwk.PodSignature
 	sortedNodes  framework.SortedScoredNodes
 	creationTime time.Time
+	// hintPending is set when GetNodeHint pops a candidate from sortedNodes and
+	// cleared when StoreScheduleResults commits the result. If a pod fails after
+	// popping a hint without calling StoreScheduleResults, the next GetNodeHint
+	// flushes the batch instead of skipping the popped candidate.
+	hintPending bool
 }
 
 type schedulingCycle struct {
@@ -78,8 +92,7 @@ func (b *OpportunisticBatch) SetDisabled(disabled bool) {
 		return
 	}
 	b.disabled = disabled
-	b.state = nil
-	b.lastCycle = schedulingCycle{}
+	b.flush()
 }
 
 // IsDisabled reports whether opportunistic batching is currently disabled.
@@ -87,10 +100,34 @@ func (b *OpportunisticBatch) IsDisabled() bool {
 	return b == nil || b.disabled
 }
 
+// flush drops the cached results without counting a flush in the metrics. It is meant for
+// callers whose cluster view changes (such as switching placements) or that revert tentative
+// reservations after a failed evaluation: nothing is wrong with the results, they just no
+// longer describe the snapshot state.
+func (b *OpportunisticBatch) flush() {
+	if b == nil {
+		return
+	}
+	b.state = nil
+	b.lastCycle = schedulingCycle{}
+	b.ranksInvalidated.Store(false)
+}
+
+// InvalidateNodeRanks records that node ranks may have changed since a RankNodes plugin
+// returned them. Safe for concurrent use.
+func (b *OpportunisticBatch) InvalidateNodeRanks() {
+	if b == nil {
+		return
+	}
+	b.ranksInvalidated.Store(true)
+}
+
 // GetNodeHint provides a hint for the pod based on the filtering and scoring results of previous cycles. Caching works
 // only for consecutive pods with the same signature (pods of one PodGroup scheduling cycle also qualify). The node
-// chosen for the previous pod is re-checked first: if it is still feasible it is rescored and competes with the cached
-// candidates, otherwise the cached ranking is reused as it stands. Returns "" and drops the state when it can't be used.
+// chosen for the previous pod is re-checked first: if it is still feasible it is ranked and rescored and competes with
+// the cached candidates, otherwise the cached order is reused as it stands. A feasible node that now ranks behind
+// every cached candidate is left out as well, because the cache may lack feasible nodes that rank ahead of it. Returns
+// "" and drops the state when it can't be used.
 func (b *OpportunisticBatch) GetNodeHint(ctx context.Context, pod *v1.Pod, signature fwk.PodSignature, state fwk.CycleState, cycleCount int64) string {
 	if b.disabled {
 		return ""
@@ -110,15 +147,19 @@ func (b *OpportunisticBatch) GetNodeHint(ctx context.Context, pod *v1.Pod, signa
 		metrics.GetNodeHintDuration.WithLabelValues(hinted, b.handle.ProfileName()).Observe(metrics.SinceInSeconds(startTime))
 	}()
 
+	// Invalidations are taken even when there is nothing to drop,
+	// so that they can't hit a state that is created after them.
+	ranksInvalidated := b.ranksInvalidated.Swap(false)
+
 	// If we don't have state that we can use, then return an empty hint.
 	// The state is dropped, otherwise the following pods would find it unusable again and
 	// report the same incompatibility.
-	if !b.batchStateCompatible(ctx, pod, signature, cycleCount) {
+	if !b.batchStateCompatible(ctx, pod, signature, state, cycleCount, ranksInvalidated) {
 		b.state = nil
 		return ""
 	}
 
-	// Re-check the previously chosen node and re-score it if still feasible.
+	// Re-check the previously chosen node and rank and re-score it if still feasible.
 	if !b.refreshHintCandidates(ctx, pod, cycleCount, state) {
 		b.state = nil
 		return ""
@@ -127,6 +168,7 @@ func (b *OpportunisticBatch) GetNodeHint(ctx context.Context, pod *v1.Pod, signa
 	// Otherwise, pop the head of the list in our state and return it as
 	// a hint. Also record it in our data to compare on storage.
 	hint = b.state.sortedNodes.Pop().Name
+	b.state.hintPending = true
 	logger.V(3).Info("OpportunisticBatch provided node hint",
 		"profile", b.handle.ProfileName(), "pod", klog.KObj(pod), "cycleCount", cycleCount, "hint", hint,
 		"remainingNodes", b.state.sortedNodes.Len())
@@ -151,6 +193,9 @@ func (b *OpportunisticBatch) StoreScheduleResults(ctx context.Context, signature
 		"profile", b.handle.ProfileName(), "cycleCount", cycleCount, "hintedNode", hintedNode, "chosenNode", chosenNode)
 
 	if hintedNode == chosenNode {
+		if b.state != nil {
+			b.state.hintPending = false
+		}
 		logger.V(4).Info("OpportunisticBatch skipping set state because hint was provided",
 			"profile", b.handle.ProfileName(), "cycleCount", cycleCount, "chosenNode", chosenNode)
 		metrics.BatchAttemptStats.WithLabelValues(b.handle.ProfileName(), metrics.BatchAttemptHintUsed).Inc()
@@ -205,23 +250,22 @@ func (b *OpportunisticBatch) logUnusableState(logger klog.Logger, cycleCount int
 }
 
 // batchStateCompatible checks whether the cached batch state is still valid for the new pod.
+// ranksInvalidated tells whether a plugin reported changed node ranks since the last hint.
 func (b *OpportunisticBatch) batchStateCompatible(ctx context.Context, pod *v1.Pod, signature fwk.PodSignature,
-	cycleCount int64) bool {
+	state fwk.CycleState, cycleCount int64, ranksInvalidated bool) bool {
 	// Just return if we don't have any state to use.
 	if b.stateEmpty() {
 		return false
 	}
 	logger := klog.FromContext(ctx)
 
-	// In this case, a previous pod was scheduled by another profile or failed to schedule,
+	// In this case, a previous pod was scheduled by another profile or failed to schedule
+	// (including popping a hint without committing a result in StoreScheduleResults),
 	// meaning we can't use the state anymore.
-	if cycleCount != b.lastCycle.cycleCount+1 {
-		// In case of PodGroup scheduling cycle, multiple pods can share the same cycle count.
-		// The batch state can be reused in that case.
-		if !b.genericWorkloadEnabled || cycleCount != b.lastCycle.cycleCount {
-			b.logUnusableState(logger, cycleCount, metrics.BatchFlushPodSkipped)
-			return false
-		}
+	sameCycleAllowed := b.genericWorkloadEnabled && cycleCount == b.lastCycle.cycleCount
+	if b.state.hintPending || (cycleCount != b.lastCycle.cycleCount+1 && !sameCycleAllowed) {
+		b.logUnusableState(logger, cycleCount, metrics.BatchFlushPodSkipped)
+		return false
 	}
 
 	// Pods with a nominated node should bypass opportunistic batching.
@@ -244,13 +288,24 @@ func (b *OpportunisticBatch) batchStateCompatible(ctx context.Context, pod *v1.P
 		return false
 	}
 
+	// Ranked batches belong to one PodGroup scheduling cycle and hold only while no
+	// plugin reported changed node ranks.
+	if b.state.sortedNodes.Ranked() {
+		if !state.IsPodGroupSchedulingCycle() || cycleCount != b.lastCycle.cycleCount || ranksInvalidated {
+			b.logUnusableState(logger, cycleCount, metrics.BatchFlushRankInvalidated)
+			return false
+		}
+	}
+
 	// Our state matches with our new pod and is useable
 	return true
 }
 
 // refreshHintCandidates checks if the last chosen node is still feasible for the new pod,
 // and if so, rescores it and adds it back into the candidate list so it can compete for the
-// next hint. Returns false if the node is missing or rescoring fails.
+// next hint. A node that now ranks behind every cached candidate is not added back, because
+// the cache may lack feasible nodes that rank ahead of it. Returns false if the node is
+// missing or rescoring fails.
 func (b *OpportunisticBatch) refreshHintCandidates(ctx context.Context, pod *v1.Pod, cycleCount int64,
 	state fwk.CycleState) bool {
 	logger := klog.FromContext(ctx)
@@ -274,7 +329,8 @@ func (b *OpportunisticBatch) refreshHintCandidates(ctx context.Context, pod *v1.
 }
 
 // rescoreHintedNode re-runs Score() for the last chosen node. It adds the node back into the candidate
-// list with fresh scores, re-normalizes across all candidates, then rebuilds the sorted list.
+// list with fresh scores, ranks and re-normalizes across all candidates, then rebuilds the sorted list.
+// A node that now ranks behind every cached candidate is left out and the sorted list stays as it is.
 func (b *OpportunisticBatch) rescoreHintedNode(ctx context.Context, pod *v1.Pod, state fwk.CycleState, cycleCount int64,
 	lastChosenNodeInfo fwk.NodeInfo) bool {
 	logger := klog.FromContext(ctx)
@@ -288,8 +344,37 @@ func (b *OpportunisticBatch) rescoreHintedNode(ctx context.Context, pod *v1.Pod,
 	}
 	// PreScore must be called with full candidate set, including the node being rescored.
 	nodeInfos = append(nodeInfos, lastChosenNodeInfo)
+
 	// Clone the live CycleState so writes from the rescore path don't leak back.
 	rescoreState := state.Clone()
+
+	var ranks []int
+	if b.state.sortedNodes.Ranked() {
+		// Taking the previous pod may have changed the rank of the node. Ranks from different
+		// RankNodes calls can't be compared, hence all candidates are ranked together.
+		var status *fwk.Status
+		ranks, status = b.rankCandidates(ctx, pod, rescoreState, nodeInfos)
+		if !status.IsSuccess() {
+			b.logUnusableState(logger, cycleCount, metrics.BatchFlushRankError, status.AsError())
+			return false
+		}
+		if len(ranks) == 0 {
+			b.logUnusableState(logger, cycleCount, metrics.BatchFlushRankInvalidated)
+			return false
+		}
+		if len(ranks) > 1 {
+			maxCachedRank := slices.Max(ranks[:len(ranks)-1])
+			if ranks[len(ranks)-1] > maxCachedRank {
+				// Cached ranked batches may hold only a prefix of feasible ranks (e.g. due
+				// to numNodesToFind), so reinserting a demoted node worse than
+				// all remaining cached candidates could schedule it ahead of uncached
+				// intermediate ranks. Leaving sortedNodes intact preserves the cached prefix
+				// and falls back to a full search once it drains.
+				return true
+			}
+		}
+	}
+
 	status := b.handle.RunPreScorePlugins(ctx, rescoreState, pod, nodeInfos)
 	if !status.IsSuccess() {
 		b.logUnusableState(logger, cycleCount, metrics.BatchFlushPreScoreError, status.AsError())
@@ -316,8 +401,38 @@ func (b *OpportunisticBatch) rescoreHintedNode(ctx context.Context, pod *v1.Pod,
 		return false
 	}
 
-	b.state.sortedNodes = framework.NewSortedScoredNodes(filteredScores)
+	// Re-randomize all candidates, not just the rescored node: keeping old
+	// Randomizer values while repeatedly popping the max and inserting a fresh
+	// draw ratchets the cached maximum down toward 0 and biases ties toward
+	// the last chosen node.
+	for i := range filteredScores {
+		filteredScores[i].Randomizer = rand.Int()
+	}
+
+	b.state.sortedNodes = framework.NewSortedRankedNodes(filteredScores, ranks)
 	return true
+}
+
+// rankCandidates returns the rank of each of the given nodes, or nil when no RankNodes plugin
+// ranks nodes for the pod.
+func (b *OpportunisticBatch) rankCandidates(ctx context.Context, pod *v1.Pod, state fwk.CycleState, nodeInfos []fwk.NodeInfo) ([]int, *fwk.Status) {
+	rankedNodes, status := b.handle.RunRankNodesPlugins(ctx, state, pod, nodeInfos)
+	if !status.IsSuccess() || len(rankedNodes) == 0 {
+		return nil, status
+	}
+	rankByNode := make(map[string]int, len(rankedNodes))
+	for _, n := range rankedNodes {
+		rankByNode[n.NodeInfo.Node().Name] = n.Rank
+	}
+	ranks := make([]int, len(nodeInfos))
+	for i, nodeInfo := range nodeInfos {
+		rank, ok := rankByNode[nodeInfo.Node().Name]
+		if !ok {
+			return nil, fwk.AsStatus(fmt.Errorf("RankNodes plugins returned no rank for node %q", nodeInfo.Node().Name))
+		}
+		ranks[i] = rank
+	}
+	return ranks, nil
 }
 
 // resolveCachedCandidates resolves the cached sorted nodes to NodeInfos paired

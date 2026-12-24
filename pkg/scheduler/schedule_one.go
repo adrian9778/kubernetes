@@ -26,6 +26,7 @@ import (
 	"time"
 
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -678,6 +679,7 @@ func prioritizeNodes(
 			result = append(result, fwk.NodePluginScores{
 				Name:       nodes[i].Node().Name,
 				TotalScore: 1,
+				Randomizer: rand.Int(),
 			})
 		}
 		return result, nil
@@ -761,9 +763,12 @@ func prioritizeNodes(
 			if score, ok := allNodeExtendersScores[nodes[i].Node().Name]; ok {
 				nodesScores[i].Scores = append(nodesScores[i].Scores, score.Scores...)
 				nodesScores[i].TotalScore += score.TotalScore
-				nodesScores[i].Randomizer = rand.Int()
 			}
 		}
+	}
+
+	for i := range nodesScores {
+		nodesScores[i].Randomizer = rand.Int()
 	}
 
 	if loggerVTen.Enabled() {
@@ -1042,5 +1047,8 @@ func updatePod(ctx context.Context, client clientset.Interface, apiCacher fwk.AP
 	if nnnNeedsUpdate {
 		podStatusCopy.NominatedNodeName = nominatingInfo.NominatedNodeName
 	}
-	return util.PatchPodStatus(ctx, client, pod.Name, pod.Namespace, &pod.Status, podStatusCopy)
+	if err := util.PatchPodStatus(ctx, client, pod.Name, pod.Namespace, pod.UID, &pod.Status, podStatusCopy); err != nil && !apierrors.IsNotFound(err) && !util.IsPodUIDPreconditionError(err) {
+		return err
+	}
+	return nil
 }
