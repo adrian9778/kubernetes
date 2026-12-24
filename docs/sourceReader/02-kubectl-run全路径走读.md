@@ -3,7 +3,7 @@
 # kubectl run 全路径走读
 > **层级**：第二层——一个真实、最小、可运行的成功场景，从入口追踪到最终结果，只看主成功路径。
 > **场景**：`kubectl run nginx --image=nginx --restart=Never`
-> **基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。
+> **基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 
 ## 1. 场景说明
 `--restart=Never` 让 kubectl 直接创建一个裸 Pod（不带 Deployment/ReplicaSet），主路径最短。命令结束后集群中存在一个 Pod：`spec.nodeName` 由调度器填入，容器进入 Running，状态经 kubelet 回报。
@@ -165,7 +165,7 @@ nginx   1/1     Running   0          <n>
 ```text
 POST /api/v1/namespaces/default/pods HTTP/1.1
 ```
-URL 由 `staging/src/k8s.io/client-go/rest/request.go#(*Request).URL+0`（定义行 :556）拼装：
+URL 由 `staging/src/k8s.io/client-go/rest/request.go#(*Request).URL+0`（定义行 :563）拼装：
 - `pathPrefix` = `/api/v1`（核心组，见篇 04 `ClientForMapping` 的 `/api` vs `/apis` 分流）
 - `namespaceSet && namespace` → 追加 `/namespaces/default`（`NamespaceIfScoped`，m.createResource+2）
 - `resource` → 追加 `/pods`（m.createResource+4）
@@ -182,23 +182,23 @@ URL 由 `staging/src/k8s.io/client-go/rest/request.go#(*Request).URL+0`（定义
 | `User-Agent` | `kubectl/vX.Y.Z (os/arch) kubernetes/<commit>` | `buildUserAgent+0` 格式串 / `DefaultKubernetesUserAgent+0` |
 | `Content-Length` | body 字节数 | `http` 传输层 |
 
-`Accept` 用 protobuf 优先：client-go 默认 `AcceptContentTypes = "application/vnd.kubernetes.protobuf,application/json"`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).UseProtobufAsDefault+2`，定义行 :197）——能接受 protobuf 就用（省带宽），否则回落 JSON。`Content-Type` 则由 `Body` 内 `Negotiator.Encoder(ContentType)`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).Body+24`，定义行 :506）按对象序列化后设置。
+`Accept` 用 protobuf 优先：client-go 默认 `AcceptContentTypes = "application/vnd.kubernetes.protobuf,application/json"`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).UseProtobufAsDefault+2`，定义行 :204）——能接受 protobuf 就用（省带宽），否则回落 JSON。`Content-Type` 则由 `Body` 内 `Negotiator.Encoder(ContentType)`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).Body+24`，定义行 :513）按对象序列化后设置。
 
 #### 请求体
 
-**源码：** `staging/src/k8s.io/client-go/rest/request.go#(*Request).Body+0`（定义行 :506）
+**源码：** `staging/src/k8s.io/client-go/rest/request.go#(*Request).Body+0`（定义行 :513）
 
 `Body(obj)` 对 `runtime.Object` 走 `Negotiator.Encoder(ContentType)` → `runtime.Encode`（:530 ～ :539）序列化，并设 `Content-Type`。本场景序列化后的 body 即 §3.1 的 Pod 清单（`apiVersion: v1` / `kind: Pod` / `metadata.name: nginx` / `spec.containers[0].image: nginx` / `restartPolicy: Never`），以 `application/json` 编码为 JSON 字节。
 
 #### 响应行与响应体
 
-**源码：** `staging/src/k8s.io/client-go/rest/request.go#(*Request).transformResponse+0`（定义行 :1186）、`#(*Request).Do+0`（定义行 :1142）
+**源码：** `staging/src/k8s.io/client-go/rest/request.go#(*Request).transformResponse+0`（定义行 :1193）、`#(*Request).Do+0`（定义行 :1149）
 
 ```text
 HTTP/1.1 201 Created
 Content-Type: application/json
 ```
-- `Do`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).Do+0`，定义行 :1142）调 `request`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).request+0`，定义行 :1043）发 HTTP，回调 `transformResponse`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).transformResponse+0`，定义行 :1186）。
+- `Do`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).Do+0`，定义行 :1149）调 `request`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).request+0`，定义行 :1050）发 HTTP，回调 `transformResponse`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).transformResponse+0`，定义行 :1193）。
 - `transformResponse`：读 body → 取 `Content-Type`（空则回落 `ContentType`）→ `Negotiator.Decoder` 解码器 → 按 status code 分流。
 - 读 body 的失败分支里，`stream error`（服务端在发响应体时断连）被单独识别：`staging/src/k8s.io/client-go/rest/request.go#(*Request).transformResponse+8`（=第 1195 行）用 `stderrors.As(err, new(http2.StreamError))` 判定，命中则包成带「Please retry.」提示的错误返回。**这里从 `type switch` 改成了 `stderrors.As`**，原因是 Go 1.27 起 `net/http` 换成了自己的 stream error 类型，`type switch` 在类型被包装（`%w` 层层包）后不再命中——用 `As` 能穿透包装链，老代码会把本可提示重试的断连误判成普通读取错误。
 - **2xx**（:1242 附近，`<200` 或 `>206` 为错误）：decode body 为 `runtime.Object`，`Result{obj, body}`。
@@ -218,7 +218,7 @@ Content-Type: application/json
 **设计要点（源码可证）：**
 1. **内容协商双向**：`Accept`（client 能收什么，protobuf 优先）与 `Content-Type`（client 发什么，JSON）由 `Negotiator` 分别决定——读写可用不同编码。
 2. **身份用 Bearer token，凭证用后由 apiserver 侧认证中间件校验**（见篇 05 认证 filter）；client-go 只负责把 token 放进 `Authorization` 头。
-3. **URL 由 builder 链拼装**：`Post/NamespaceIfScoped/Resource/VersionedParams/Body` 各设一段，最终 `URL`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).URL+0`，定义行 :556）拼成完整路径——命令本身不拼 URL。
+3. **URL 由 builder 链拼装**：`Post/NamespaceIfScoped/Resource/VersionedParams/Body` 各设一段，最终 `URL`（`staging/src/k8s.io/client-go/rest/request.go#(*Request).URL+0`，定义行 :563）拼成完整路径——命令本身不拼 URL。
 4. **非 2xx 统一转 StatusError**：`transformResponse` 把错误体 decode 成 `StatusError`，使上层能按 `Reason`（AlreadyExists/Invalid/Forbidden）分支。
 
 ## 4. 本层刻意不展开的内容

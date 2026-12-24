@@ -2,7 +2,7 @@
 
 # etcd watch 链路
 
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5（`.go-version`）。全部「符号+偏移」在当前工作区（HEAD + 无相关未提交改动）复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5（`.go-version`）。全部「符号+偏移」在当前工作区（HEAD + 无相关未提交改动）复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：覆盖 kube-apiserver **服务端 watch 推送链路**——etcd3 watcher → watchChan 事件处理 → Cacher（watch cache）→ apiserver watch handler → 客户端。**不覆盖**客户端 informer 的 resync/DeltaFIFO（见 [informer-resync机制](informer-resync机制.md)）、etcd 写入路径（见 [etcd3写入路径](etcd3写入路径.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`，如 `w.Watch+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取，正文不写绝对行号。
 > **事实红线**：生产实测与代码推断分开标注；未在真实集群验证的运行期行为标 `[待运行验证]`。
@@ -186,6 +186,10 @@ Cacher.Watch(ctx, key, opts)                      c.Watch+0
 ```
 
 **意义**：多个客户端 watch 同一资源共享一份 etcd watch + 内存 buffer，**不打 etcd**——apiserver 读扩展的关键。
+
+**watchSelector 的字段选择器防 nil（1.39 窗口提交 `6a08d902dcb` "storage/cacher: nil-check pred.Field in watchSelector to prevent panic"，2026-11-26，不在 v1.38.0-rc.1）**：`watchSelector`（`staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go`）从请求上下文或字段选择器提取 namespace/name/index trigger 时，若请求上下文未指定 namespace/name **且 `pred.Field` 为 nil**（如默认 ListOptions、无字段选择器的 watch），`pred.Field.RequiresExactMatch` 会 nil 指针 panic。修复：进入 `watchSelector` 先 `if pred.Field == nil { pred.Field = fields.Everything() }` 归一。触发场景：**不带字段选择器的普通 list/watch**。
+
+**watcher scope 分区后的 watch channel 容量计算订正（1.39 窗口提交 `3b7497eb304` "apiserver: fix watch channel sizing after watcher scope partitioning"，2026-10-27，不在 v1.38.0-rc.1）**：`Cacher.Watch` 里 `chanSize := c.watchCache.suggestedWatchChannelSize(c.indexedTrigger != nil, selector.indexValue != nil)` 的**第一参**从 `c.indexedTrigger != nil` 改为 **`len(selector.scope.name) > 0`**。背景：watcher scope 分区后，同一 watchCache 可同时服务不同 scope（如 `name`/`namespace`）的请求，`c.indexedTrigger` 是**cache 级**字段、不再能代表「本次请求是否已按索引收窄」；`selector.scope.name` 是**请求级**信息。语义：**按请求是否真的按 name 收窄**来决定用大 channel 还是小 channel（`suggestedWatchChannelSize` 决定 channel 容量），避免 scope 分区后把「请求已收窄」误判为「未收窄」而分配过大 channel（或反之）。
 
 ### 3.2 滑动窗口的容量与淘汰（补 §7.3 的「watch cache 淘汰」缺口）
 

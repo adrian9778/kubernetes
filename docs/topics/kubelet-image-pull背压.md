@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kubelet **镜像拉取与背压**讲透：`EnsureImageExists` 拉取决策、pull backoff（指数退避）、QPS 节流（throttleImagePulling）、并行/串行 puller、镜像 GC。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`..HEAD` 非 docs 代码零改动）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `m.EnsureImageExists+0`。
 >
@@ -146,7 +146,7 @@ EnsureImageExists(ctx, objRef, pod, image, pullSecrets, ...)   m.EnsureImageExis
 ### 5.2 `detectImages` / `GarbageCollect`
 
 - `detectImages+0`（:244）：检测节点上所有镜像 + 使用情况。
-- `pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :349）：按磁盘水位清理未使用镜像（高水位触发、低水位目标）。
+- `pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :351）：按磁盘水位清理未使用镜像（高水位触发、低水位目标）。
 
 **GC 策略：** 磁盘用量超高水位 → 删未使用镜像直到降到低水位。保证节点磁盘不被镜像撑满。
 
@@ -215,7 +215,7 @@ NewImageManager(..., maxParallelImagePulls *int32, serialized bool)
 | QPS 节流 | `pkg/kubelet/images/helpers.go#throttleImagePulling+0`（定义行 :32） | 并发拉取不打爆镜像仓库 |
 | pull backoff | `m.pullImage+20`（flowcontrol.Backoff） | 失败不快速连续重试 |
 | 并发控制 | parallel/serial puller | 控制拉取并发度 |
-| 磁盘保护 | `pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :349） | 镜像不撑满节点磁盘 |
+| 磁盘保护 | `pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :351） | 镜像不撑满节点磁盘 |
 
 ---
 
@@ -227,10 +227,10 @@ NewImageManager(..., maxParallelImagePulls *int32, serialized bool)
 - `image_manager.go`：`NewImageManager+0`、`m.EnsureImageExists+0`、`m.imagePullPrecheck+0`、`m.imageNotPresentOnNeverPolicyError+0`、`m.pullImage+0`（backOff 判定在其体内）、`m.makeLookupPullCredentialsFunc+0`（凭据惰性解析）、`evalCRIPullErr+0`（CRI 错误分类）
 - `pkg/kubelet/images/helpers.go`：`throttleImagePulling+0`（QPS 节流包装）
 - `puller.go`：`parallelImagePuller+0`、`newParallelImagePuller+0`、`serialImagePuller+0`、`newSerialImagePuller+0`、`parallelImagePuller.pullImage+0`（token 闸门）
-- `image_gc_manager.go`：`NewImageGCManager+0`、`detectImages+0`、`pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :349）
+- `image_gc_manager.go`：`NewImageGCManager+0`、`detectImages+0`、`pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :351）
 - `pkg/kubelet/apis/config/v1beta1/defaults.go`：`SetDefaults_KubeletConfiguration`（SerializeImagePulls/MaxParallelImagePulls 联动）
 - puller.go：`parallelImagePuller+0`（:46）、`newParallelImagePuller+0`（:51）、`serialImagePuller+0`（:97）、`newSerialImagePuller+0`（:102）
-- image_gc_manager.go：`NewImageGCManager+0`（:192）、`detectImages+0`（:244）、`pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :349）
+- image_gc_manager.go：`NewImageGCManager+0`（:192）、`detectImages+0`（:244）、`pkg/kubelet/images/image_gc_manager.go#(*realImageGCManager).GarbageCollect+0`（定义行 :351）
 
 **基准漂移核对（88939239381 → `b58559745824becd5d88c9aeda9a45c8e4b9d674`）：** 漂移区间内 kubelet 镜像相关代码仅 `pkg/kubelet/container/helpers.go` 变更（+6 行），内容是 `RuntimeHelper` 接口新增 `PodSwapStats`、`CleanContainerSubPaths` 两个方法，与镜像拉取决策、pull backoff、QPS 节流、parallel/serial puller、image GC 语义均无关。`image_manager.go`、`image_gc_manager.go`、`puller.go`、`pkg/kubelet/images/helpers.go` 四个文件零改动，故本文所有镜像拉取与背压锚点与语义维持原样，无需改写；本次仅更新头部基准并消除 `helpers.go` 裸文件名的跨包歧义（`throttleImagePulling` 实际定义在 `pkg/kubelet/images/helpers.go`）。
 

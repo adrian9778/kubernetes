@@ -4,7 +4,7 @@
 
 > **层级**：第四层——函数级源码解析。
 > **范围**：调度器构造与运行、调度周期（PreFilter/Filter/PostFilter/Score）、assume、绑定周期（Permit/PreBind/Bind）、队列交互。
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15），Go 1.27.5。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **记法**：源码锚点用「符号+偏移」；函数定义行 = +0，函数内动作偏移 = 相对定义行。类型用「类型名 文件:行号」。
 
 ## 1. 生产视角
@@ -53,10 +53,18 @@
 
 #### 函数：New
 
-**源码：** `pkg/scheduler/scheduler.go` · `New` `+0`
+**源码：** `pkg/scheduler/scheduler.go` · `New` `+0`（定义行 :327）
 **职责：** 装配 Scheduler：构造 Pod/PodGroup informer 的事件处理、队列、framework profiles、Cache、algorithm。
 **返回值：** `(*Scheduler, error)`。
 **关键动作：** 事件处理器（`eventhandlers.go`）把 Pod 的 add/update/delete 映射为队列操作（AddPod/UpdatePod/DeletePod）。
+
+**共享组件装配的拆分与 1.39 窗口改动（`pkg/scheduler/framework_init.go`）**：`New` 内部把「跨 profile 的共享依赖」初始化抽成了 `newFrameworkComponents+0`（定义行 :145），再由 `comps.start(ctx)`（定义行 :220）启动后台 metrics recorder 与 scheduler cache 循环，最后 `NewFrameworkMap`（定义行 :260）装配 per-profile framework。公开的 `NewFrameworkComponents+0`（定义行 :105）是包外独立消费者（模拟/仿真 harness）的入口。**这个拆分本身在 v1.38.0-rc.1（2026-12-09）就已存在**；1.38→master 窗口内真正变的是这四点：①`draManager` 类型由 `fwk.SharedDRAManager` 改为具体的 `*dynamicresources.DefaultDRAManager`；②新增 `registeredHandlers []cache.ResourceEventHandlerRegistration` 字段，把组件创建的 informer 注册收起来供 `WaitForHandlersSync` 等首次同步；③`NewFrameworkComponents` 新增 `metrics.Register()` + DeviceClasses informer 上链 `extendedResourceCache`（DRAExtendedResource 开启时），并在失败路径 `comps.resourceSliceTracker.Stop()` 后回滚；④`newFrameworkComponents` 抽出后内部**不再**注册 ExtendedResourceCache——因为 `scheduler.New` 要在 cache 上**先链自己的事件处理器**、再由 `NewFrameworkMap` 链 ExtendedResourceCache，避免双重注册。**注意**：`NewFrameworkComponents` 已调 `metrics.Register()`，调用方**不得**再 `metrics.InitMetrics()`（重新赋值包级 metric 变量是数据竞争，见 `framework_init.go:103-104` 注释）。`start()` 必须在所有 fallible 初始化成功之后才调，保证初始化失败时不会泄漏后台 goroutine。`FrameworkComponents`（定义行 :59）持有跨 profile 共享状态：cache、extenders、apiDispatcher、DRA 组件（resourceClaimCache/resourceSliceTracker/draManager）、podGroupHierarchyTracker、registeredHandlers。
+
+**共享组件复用时的关闭纪律（1.39 窗口提交 `775fd2dc01d` "scheduler: close AssumeCache and VolumeBinding handlers and rollback partial init"，2026-12-08，不在 v1.38.0-rc.1）**：`NewFrameworkMap`（`:260`）对**同一个 `FrameworkComponents` 多次调用**时，调用方必须对**丢弃的 profile map** 调 `Close()`，释放 per-profile 插件资源——这是 `framework_init.go:258` 新增的注释契约。背景：repeated `NewFrameworkMap` against a shared informer factory 曾泄漏 **PV/PVC informer event handler**（`AssumeCache` 与 `VolumeBinding` 在 `Close()` 里不反注册）。修复拆三层：①`storage/volume/assumecache` 的 `AssumeCache` 保留 informer handler **registration**（`registeredHandlers`）并实现 `Close()`；②`volumeBinder`（`pkg/scheduler/framework/plugins/volumebinding/binder.go:293`）与 `VolumeBinding` 插件（`volume_binding.go:624`）实现 `Close()`——插件经 `io.Closer` 断言、`VolumeBinding.Close` 经 `pl.Binder.(io.Closer)` 断言转发，**保持导出接口兼容**（不强制所有 Binder 实现 `io.Closer`）；③部分初始化失败回滚：`NewVolumeBinder`、`frameworkruntime.NewFramework`（`framework.go:391`，`defer` 里 `f.Close()` 只关**已初始化**的插件）、`profile.NewMap`（`profile.go:78`，遍历 map 逐个 `f.Close()`）在出错时 `Close` 已初始化资源。链路：`profile.Map.Close` → 各 `frameworkImpl.Close`（`framework.go:719`，遍历 `pluginsMap` 逐个断言 `io.Closer`）→ 插件 `Close`（如 `VolumeBinding.Close` → `binder.Close` → `pvcCache.Close()+pvCache.Close()`）。
+
+**后台组件启动延后到 fallible 初始化成功之后（1.39 窗口提交 `fd597aa7610` "scheduler: defer background goroutines in FrameworkComponents until setup succeeds"，2026-12-08，不在 v1.38.0-rc.1）**：`FrameworkComponents.start(ctx)`（`framework_init.go` 新增）是唯一启动后台 goroutine 的地方——`metricsRecorder = metrics.NewMetricsAsyncRecorder(1000, time.Second, ctx.Done())` 与 `cache = internalcache.New(ctx, apiDispatcher, GenericWorkload 门控, CompositePodGroup 门控)`。`scheduler.New` 的调用顺序改为 **`newFrameworkComponents` → `comps.start(ctx)` → `NewFrameworkMap`**（`scheduler.go:353-354`）——`start` 必须先于 `NewFrameworkMap`（后者装配的插件可能用到 cache），但**必须在所有 fallible 初始化成功之后**才调，保证初始化出错时不会泄漏 metrics/cache 两个 goroutine。注释原话：「Callers must invoke comps.start(ctx) once fallible initialization succeeds to start the background metrics recorder and scheduler cache loops.」。
+
+**无 profile 处理默认调度器名的提示日志（1.39 窗口提交 `4f6a02c4e94` "scheduler: log when no profile handles the default scheduler name"，2026-12-11，不在 v1.38.0-rc.1）**：`scheduler.New` 装配完 `profiles` 后检查 `profiles.HandlesSchedulerName(v1.DefaultSchedulerName)`，不满足时记一条 `logger.Info`——明确这是**预期中的 secondary scheduler** 场景（「Pods without spec.schedulerName or with spec.schedulerName set explicitly to 'default-scheduler' will not be scheduled by this instance (expected for a secondary scheduler)」），并带 `defaultSchedulerName`/`profiles` 键值。意义：多调度器部署里，某个实例只配置了非默认 profile 时，避免「Pod 静默无人调度」被误读成故障。
 
 #### 函数：(*Scheduler).Run
 
@@ -110,6 +118,12 @@ scheduleOnePod (+0)
 - ErrNoNodesAvailable → UnschedulableAndUnresolvable（+20 ～ +23）
 - FitError 且有 PostFilter 插件 → `RunPostFilterPlugins` 尝试抢占，返回 nominatingInfo（+40 ～ +59）；无 PostFilter 直接 Unschedulable（+40 ～ +42）
 **返回值：** ScheduleResult 带 nominatingInfo；状态非成功时上层走 FailureHandler（回 Active/Backoff 队列）。
+
+**调度期间 Pod 被重建的防护（本工作区 master 新增，提交 `99459ec02bd` "don't requeue, nominate, or report a Pod superseded mid-attempt"，2026-11-17）**：`runFailureHandler`（`schedule_one.go:847`）在失败回队时调 `AddUnschedulablePodIfNotPresent`（`scheduling_queue.go:1259`）；该函数开头检查 `podSuperseded`（`scheduling_queue.go:1786`）——经 `podLister` 按 namespace/name 查同名 Pod，若 UID 已变（informer 先更新 indexer 再调队列 handler，故持锁下可见），说明**本调度周期开始时读到的 Pod 已被重建**，则删除旧实例的提名（`nominator.deleteNominatedPodIfExists`）、返回 `ErrPodSuperseded`（`scheduling_queue.go:1778`）。`runFailureHandler` 用 `errors.Is(err, queue.ErrPodSuperseded)` 识别，**跳过**给陈旧实例发 FailedScheduling 事件和状态 patch，并置 `calledDone=true` 直接返回。`Update`（`scheduling_queue.go:1560`）同样先过 `podSuperseded`，陈旧更新直接删旧提名返回。意义：**不让同名的旧 Pod 占用队列槽位 / 污染提名状态**，避免「Pod 被重建后调度器还在为旧实例跑失败处理」。
+
+**提名侧的配套（同一提交 `99459ec02bd`）**：`nominator.addNominatedPodUnlocked`（`pkg/scheduler/backend/queue/nominator.go:173`）原来的守卫是 `updatedPod.UID != pi.GetPod().UID && npm.TracksNominationInMemory(pi.GetPod())`——**只有当旧 UID 已经真的进过提名表时才拦**。现在去掉了 `TracksNominationInMemory` 条件，只看 **`updatedPod.UID != pi.GetPod().UID`**。同时删掉了 `TracksNominationInMemory` 文档注释里「A pod object with the name of the pod and a different UID does not allow nominating the pod」这条（该行为下沉到 `addNominatedPodUnlocked` 内、且不再以「是否已记入内存」为前提）。原因（代码注释）：提名按 **UID** 为键、靠 informer 事件清理，而事件现在带 `updatedPod.UID`（新 UID）——若把**旧 UID** 记进去，informer 事件永远拿不到这个 UID 来清理它，**永久泄漏**；且 `nominatedPodToInfo` 按 namespace/name 查，会把**重建后的新 Pod** 错算成「已占据该节点」。
+
+**失败处理里补丁/提名写的 UID 前置条件（1.39 窗口提交 `360e6f6330a` "add pod UID precondition to PatchPodStatus and DeletePod"，2026-08-18 作者日期 / 合入 master 2026-12-17，不在 v1.38.0-rc.1）**：`handleSchedulingFailure`（`:859`）内 `updatePod`（`:1019`）给失败 Pod 打 FailedScheduling 条件 / 写 NominatedNodeName 时，`util.PatchPodStatus` 现在带 **`pod.UID` 前置条件**——若在失败处理执行期间同名 Pod 被重建，Patch 因 metadata.uid 不匹配返回 invalid（`util.IsPodUIDPreconditionError`）或 NotFound，`updatePod` 对这两种错误**视为 Pod 已不存在/已被重建而吞掉**（`err != nil && !IsNotFound && !IsPodUIDPreconditionError` 才返回 err），不再当真实失败向上抛。与上条 `99459ec02bd` 的 `podSuperseded` 路径互补：那边在回队入口拦（不排队），这里在写状态/提名入口拦（不误写）。另注意：`schedule_one.go:926` 的 `cachedPod.UID != podInfo.Pod.UID` 分支（"Pod was recreated while handling scheduling failure"）**早于本窗口就已存在**（`48c8f0deb12`/`064f0956adb`，v1.38.0-rc.1 已有），是「informer 缓存里已见新 UID」的兜底；`360e6f6330a` 是在 API 写侧再加一层 uid 前置条件。
 
 #### 函数：(*SchedulingAlgorithm).SchedulePod
 

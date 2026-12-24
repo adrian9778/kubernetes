@@ -2,7 +2,7 @@
 
 # etcd3 写入路径专题
 
-> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。
+> **代码基准**：`k8s.io/kubernetes`，`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`..HEAD` 非 docs 代码零改动）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：apiserver 的 storage 层如何把一个对象写进 etcd——从 `storage.Interface.Create` / `GuaranteedUpdate` 进入，经 key 准备、编码、加密变换、lease、乐观事务（OptimisticPut），到冲突重试与短路写。覆盖 Create 与 Update 两条写路径，以及读-改-写的重试循环。
 > **不覆盖**：etcd 集群自身的 raft/compaction/lease 续期机制；watch 推送链路；KMS 加密 provider 的具体实现（只讲 `transformer.TransformToStorage` 这一层）。
 > **主文件**：`staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go`（`Create`/`Get`/`GuaranteedUpdate`/`UpdateOnce`/`updateOnce`）、`staging/src/k8s.io/apiserver/pkg/storage/txn.go`（通用重试循环 `GuaranteedUpdate`）、`staging/src/k8s.io/apiserver/pkg/storage/interfaces.go`（`PrepareKey`）、`vendor/go.etcd.io/etcd/client/v3/kubernetes/client.go`（`OptimisticPut`，本分支魔改）。

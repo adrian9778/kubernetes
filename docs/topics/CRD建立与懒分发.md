@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 **CRD（apiextensions-apiserver）** 的动态注册与**懒分发**讲透：crdHandler 懒安装、请求时构造 serving info、establish 控制器、CRD 清理 finalizer。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。所有「符号+偏移」均在该基准上复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `r.getOrCreateServingInfoFor+0`。
 >

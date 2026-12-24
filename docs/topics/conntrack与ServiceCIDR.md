@@ -2,7 +2,7 @@
 
 # conntrack 与 ServiceCIDR
 
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5。全部「符号+偏移」在当前工作区复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。全部「符号+偏移」在当前工作区复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：覆盖 kube-proxy 的 **conntrack 陈旧项清理**（`pkg/proxy/conntrack/`）、**ServiceCIDR 事件链**（节点侧 `pkg/proxy/config/` + 控制面 `pkg/controller/servicecidrs/`）、**conntrack sysctl 调整**（`sysctls.go`）。**不覆盖**规则生成（见 [kube-proxy规则生成](kube-proxy规则生成.md)）、kube-proxy 全貌（见 [16-kube-proxy网络代理](../sourceReader/16-kube-proxy网络代理.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取。
 > **本篇勘误（最重要）**：旧版把 conntrack 清理描述成「endpoint 变化后删陈旧项」而**未提协议限制**。当前代码里这套清理**只处理 UDP**：service 侧跳过非 UDP（`cleanup.go` `CleanStaleEntries+41`），entry 侧再跳过非 UDP（`+101`）。TCP 靠 conntrack 自身超时，不走这条路径。
@@ -224,6 +224,15 @@ if len(serviceCIDRs) > 0:
 ### 3.3 控制面侧 servicecidrs 控制器（`pkg/controller/servicecidrs/`）
 
 `NewController+0` → `Run+0` → `sync+0`：控制面维护 `ServiceCIDR` 对象（默认 ServiceCIDR、动态网段）。与节点侧 `ServiceCIDRConfig` 对应——控制面产出对象，节点侧消费。
+
+**删除门禁：`canDeleteCIDR`（`pkg/controller/servicecidrs/servicecidrs_controller.go` `(*Controller).canDeleteCIDR` `+0`，定义行 :366）**
+`sync`（`:294`）对带 finalizer 且处于删除中的 ServiceCIDR 调 `canDeleteCIDR`：只有当删除不会留下孤立 `IPAddress` 时才放行删除。两个判据（1.39 窗口提交 `d80e0dd95f7` "don't count deleting ServiceCIDRs as covering IPs" 收紧）：
+1. **网段层面**：被删 CIDR 是否被**某个非删除中**的 ServiceCIDR 覆盖（更大网段或同网段）。判据 `anyServiceCIDRContainsPrefix`（`:430`）遍历 lister，**跳过 `isDeleting` 的对象**，命中 `p.Overlaps(prefix) && p.Bits() <= prefix.Bits()` 即算有父级。无父级 → `hasParent=false`。
+2. **地址层面**：逐个 `IPAddress`，若该 IP 落在待删网段内（`PrefixContainsIP`）且**没有任何非删除中**的 ServiceCIDR 覆盖它（`anyServiceCIDRContainsAddress`，`:453`，同样跳过 `isDeleting`），则该 IP 将成孤儿 → 阻塞删除，日志 `Deleting ServiceCIDR blocked by IP address`。
+
+**为什么要跳过删除中的对象**：同一时刻被一起删除的多个 ServiceCIDR **不能互相算作对方的保护者**——若把「正在删的兄弟」计入覆盖，删除会放行，最终全部网段消失、IPAddress 集体成孤儿。原实现用 `servicecidr.ContainsPrefix/ContainsAddress` 拿到的最长匹配集合里，若只剩「自己 + 待删对象」仍会误判为有覆盖。现改为在控制器内自建 `anyServiceCIDRContainsPrefix/Address`（显式过滤 `isDeleting`），语义明确。
+
+**副作用联动**：`addIPAddress`（`:193`）/`deleteIPAddress`（`:205`）会改变某个 ServiceCIDR 能否删除，因此增删 IPAddress 时把相关 ServiceCIDR 重新入队（注释：`addIPAddress may block a ServiceCIDR deletion`、`deleteIPAddress may unblock a ServiceCIDR deletion`）——否则门禁状态会与 IPAddress 实况脱节。
 
 ---
 

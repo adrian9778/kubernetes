@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 DaemonSet 控制器讲透：**节点-Pod 一一对应**、节点准入判定、节点亲和性注入、surge 滚动更新。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/daemon/`。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`..HEAD` 非 docs 代码零改动）。源码根 `pkg/controller/daemon/`。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `dsc.syncDaemonSet+0`。
 >

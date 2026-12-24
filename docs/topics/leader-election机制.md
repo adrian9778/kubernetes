@@ -2,7 +2,7 @@
 
 # Leader Election 专题
 
-> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。工作区 HEAD 是其后续文档提交，代码态一致（仅 `.codegraph/` 未跟踪）。
+> **代码基准**：`k8s.io/kubernetes`，`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24）。工作区 HEAD 是其后续文档提交，代码态一致（仅 `.codegraph/` 未跟踪）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：client-go 的 leader election 机制——多个副本的组件（kube-controller-manager、kube-scheduler、cloud-controller-manager）如何通过竞争一个 lease 选出唯一 leader，以及 leader 失去 lease 后的行为（含 write gate 与 Recovery）。
 > **不覆盖**：具体控制器的业务逻辑（见篇 08/12-15）；etcd lease 的底层实现（本专题用 `Lease` API 对象）；APF 流控（见 P&F 专题）。
 > **主文件**：`staging/src/k8s.io/client-go/tools/leaderelection/leaderelection.go`（LeaderElector 主循环与抢占/续约）、`staging/src/k8s.io/client-go/tools/leaderelection/writegate.go`（写门 writeGate 与 ErrWriteGateClosed）、`staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/leaselock.go`（Lease 锁实现）、`staging/src/k8s.io/client-go/tools/leaderelection/resourcelock/interface.go`（锁接口 `Interface` 与 `LeaderElectionRecord`）。

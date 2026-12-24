@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 client-go 泛型 workqueue（基础队列 + delaying + rate-limiting 三层）的去重、延迟、限流重试、暂停、优雅排空语义讲透。它是**所有控制器/调度器/kubelet 配置源**共用的处理骨架。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上用 codegraph 回核（当前工作区 HEAD 为 `fafe132f3c9`，晚数个提交，`staging/src/k8s.io/client-go/util/workqueue/` 三文件无差异，锚点一致）。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。所有「符号+偏移」均在该基准上用 codegraph 回核（当前工作区 HEAD 为 `fafe132f3c9`，晚数个提交，`staging/src/k8s.io/client-go/util/workqueue/` 三文件无差异，锚点一致）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：符号体内偏移以符号声明行为 **+0**，如 `Add+0`（定义行）、`Add+3`（声明行后第 3 行）。staging 文件一律写完整路径（含 `staging/src/k8s.io/`）。
 >

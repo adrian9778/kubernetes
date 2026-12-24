@@ -8,7 +8,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kube-controller-manager 的 **Garbage Collector** 讲透：owner/dependent 依赖图维护、孤儿与悬挂引用判定、Foreground/Background/Orphan 三种级联删除。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24）。所有「符号+偏移」均在该基准上复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `gc.attemptToDeleteItem+0`。
 >

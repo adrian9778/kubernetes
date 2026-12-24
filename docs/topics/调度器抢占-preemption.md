@@ -2,7 +2,7 @@
 
 # 调度器抢占（Preemption）专题
 
-> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区文档产物外干净），Go 1.27.5。
+> **代码基准**：`k8s.io/kubernetes`，`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：kube-scheduler 在「Filter 阶段全部节点判 `Unschedulable`、无节点能放下 Pod」时如何触发抢占——从 PostFilter 扩展点入口，到资格检查、选节点选受害者、驱逐、nominated node 回队，再到下一轮绑定的完整顺序。覆盖单 Pod 抢占为主，PodGroup 抢占与异步抢占作为分支说明；并说明 DRA 抢占如何通过新增的 `VictimExtensions` / `NominationExtensions` 扩展点接入（细节归 [DRA动态资源分配.md](DRA动态资源分配.md)）。
 > **不覆盖**：victim Pod 被驱逐后在 kubelet / eviction API 侧的实际终止过程；PriorityClass 的创建与优先级数值设计；DRA claim 释放的内部判定细节。
 > **主文件**：`pkg/scheduler/framework/preemption/`（Evaluator / Executor / manager）、`pkg/scheduler/framework/plugins/defaultpreemption/`（默认 PostFilter 插件）、`pkg/scheduler/schedule_one.go`（触发点）。
@@ -333,20 +333,22 @@ VolumeBinding.PreBind (volume_binding.go#(*VolumeBinding).PreBind+0, :571)
 
 1. **`MarkPrebound` 返回 bool，失败即放弃本周期**：返回 false 说明抢占已经 `cancel()` 过这个 Pod 的绑定周期，`VolumeBinding` 不应再继续写 API；`fwk.AsStatus(context.Cause(ctx))` 把抢占原因原样透出。
 2. **`fh` 可能为 nil**：`VolumeBinding` struct 新增 `fh fwk.Handle` 字段，由 `New`（`volume_binding.go#New+0`，:620）注入；单测里直接构造 `VolumeBinding{}` 时 `fh == nil`，所以代码里显式 `if pl.fh != nil` 保护，行为与改动前一致。
-3. **两条 MarkPrebound 路径并存**：`bindingCycle` 在 `RunPreBindPlugins` 之后也会调一次 `GetPodInPreBind(...).MarkPrebound()`（`schedule_one.go#(*Scheduler).bindingCycle+77`，定义行 :352，=第 429 行），那是「PreBind 全跑完」的老语义；插件内那次是「我要开始写 API」的新语义。同一个 flag（`podInPreBind.finished`）承载两种时机，`CancelPod` 只看它是否已置位。
+3. **两条 MarkPrebound 路径并存**：`bindingCycle` 在 `RunPreBindPlugins` 之后也会调一次 `GetPodInPreBind(...).MarkPrebound()`（`schedule_one.go#(*Scheduler).bindingCycle+77`，定义行 :353，=第 429 行），那是「PreBind 全跑完」的老语义；插件内那次是「我要开始写 API」的新语义。同一个 flag（`podInPreBind.finished`）承载两种时机，`CancelPod` 只看它是否已置位。
 
 | 符号 | 文件与偏移 |
 |---|---|
-| `VolumeBinding.PreBind` | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#(*VolumeBinding).PreBind+0`（定义行 :571） |
+| `VolumeBinding.PreBind` | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#(*VolumeBinding).PreBind+0`（定义行 :574） |
 | 闸门调用点 | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#(*VolumeBinding).PreBind+18`（=第 589 行） |
-| `New`（注入 `fh`） | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#New+0`（定义行 :620） |
+| `New`（注入 `fh`） | `pkg/scheduler/framework/plugins/volumebinding/volume_binding.go#New+0`（定义行 :632） |
 | `podInPreBind.MarkPrebound` | `pkg/scheduler/framework/runtime/pods_in_prebind_map.go#(*podInPreBind).MarkPrebound+0`（定义行 :89） |
 | `podInPreBind.CancelPod` | `pkg/scheduler/framework/runtime/pods_in_prebind_map.go#(*podInPreBind).CancelPod+0`（定义行 :74） |
-| `frameworkImpl.GetPodInPreBind` | `pkg/scheduler/framework/runtime/framework.go#(*frameworkImpl).GetPodInPreBind+0`（定义行 :2570） |
-| `Executor.preemptVictim`（WaitingPod / PreBind / 真删 三路分支） | `pkg/scheduler/framework/preemption/executor.go#(*Executor).preemptVictim+0`（定义行 :194） |
-| `bindingCycle` 的老闸门 | `pkg/scheduler/schedule_one.go#(*Scheduler).bindingCycle+77`（定义行 :352） |
+| `frameworkImpl.GetPodInPreBind` | `pkg/scheduler/framework/runtime/framework.go#(*frameworkImpl).GetPodInPreBind+0`（定义行 :2591） |
+| `Executor.preemptVictim`（WaitingPod / PreBind / 真删 三路分支） | `pkg/scheduler/framework/preemption/executor.go#(*Executor).preemptVictim+0`（定义行 :199） |
+| `bindingCycle` 的老闸门 | `pkg/scheduler/schedule_one.go#(*Scheduler).bindingCycle+77`（定义行 :353） |
 
 **用户可见差异**：过去「抢占一个正在绑卷的 Pod」表现为该 Pod 的绑定周期被静默取消、Pod 回队重调；现在它会被真正 DELETE，`DisruptionTarget` 条件出现、Pod 进入 Terminating。若 Pod 带 generic ephemeral volume，其自动生成的 PVC 也随 owner 被回收——这正是本次改动的目的。
+
+**受害者的 UID 前置条件（1.39 窗口提交 `360e6f6330a` "add pod UID precondition to PatchPodStatus and DeletePod"；作者日期 2026-08-18，**合入 master 2026-12-17**，不在 v1.38.0-rc.1）**：`preemptVictim` 在打 `DisruptionTarget` 条件和 DELETE victim 时，`PatchPodStatus`/`DeletePod`（`pkg/scheduler/framework/api_calls/`，经 `schedutil`）都带上 **`victim.UID` 作为前置条件**。意义：**同名重建的 Pod 不再被误伤**——Patch 携带 uid 前置条件，重建后的新 Pod 会因 metadata.uid 不匹配返回 invalid（`schedutil.IsPodUIDPreconditionError`）；Delete 同理返回 `Conflict`。`preemptVictim` 对这两种错误按「victim 已不存在/已被重建」处理（`IsNotFound` 或 `IsConflict` 即视为已删），不再当真实失败重试。日志措辞也从 "Victim Pod is already deleted" 改为 "…already deleted or was recreated"。
 
 ### 2.7 异步抢占一致性、扩展器与 PodGroup 跨节点受害者（加深）
 

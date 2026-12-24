@@ -2,7 +2,7 @@
 
 # kubelet volume manager
 
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净，仅 `.codegraph/` 未跟踪），Go 1.27.5。全部「符号+偏移」在当前工作区复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。全部「符号+偏移」在当前工作区复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：覆盖 kubelet **volume manager** 的卷挂载调谐——desired/actual 双状态模型、reconciler 调谐循环（含重启重建与孤儿卷清理）、operationexecutor 执行卷操作。**不覆盖**卷插件（CSI/in-tree）内部实现（见 [20-CSI存储插件](../sourceReader/20-CSI存储插件.md)）、kubelet 主循环（见 [09-kubelet同步循环](../sourceReader/09-kubelet同步循环.md)）。
 > **锚点记法**：函数内偏移以函数声明行为 `+0`，如 `rc.reconcile+0`；`+N` 为符号体内第 N 行。行号用 `sr_tools.py offset` 实时取。
 > **事实红线**：生产实测与代码推断分开标注；未实测项标 `[待运行验证]`。

@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 API Server（kube-apiserver + generic apiserver + kube-aggregator + apiextensions-apiserver）从**进程启动**到**一次请求落 etcd** 的全链路讲透，覆盖启动装配、路由注册、请求处理中间件链、CRUD handlers、storage 层、watch、聚合层、discovery。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上用 MCP `codegraph_explore` 回核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24）。所有「符号+偏移」均在该基准上用 MCP `codegraph_explore` 回核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：`<完整文件路径>` · `<符号名>` `+<偏移>`。`+0` = 声明行；符号名不带 `func`/`type` 前缀、不带 receiver（如 `(s *store) Create` 写作 `store.Create`）。一律用符号+偏移定位，不使用绝对行号。
 >

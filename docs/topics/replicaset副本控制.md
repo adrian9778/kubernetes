@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——以 ReplicaSet 控制器为样本，把**基础控制器范式**讲透：informer 事件入队、worker 调谐、期望计数（expectations）、慢启动批量创建、并发删除、状态更新。这是理解所有 Kubernetes 控制器的样板。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区仅 `.codegraph/` 未跟踪），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `b58559745824becd5d88c9aeda9a45c8e4b9d674`..HEAD` 非 docs 代码零改动）。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。全部锚点在当前 HEAD 复核（区间 `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`..HEAD` 非 docs 代码零改动）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `rsc.manageReplicas+0`。
 >

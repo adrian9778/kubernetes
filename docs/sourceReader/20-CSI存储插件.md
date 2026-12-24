@@ -4,7 +4,7 @@
 > **层级**：第四层——函数级源码解析（kubelet 侧 CSI）。
 > **范围**：driver 注册（pluginwatcher → RegistrationHandler）、卷插件装配、CSI attacher 的 Attach/MountDevice（NodeStage）、mounter 的 SetUpAt（NodePublish）与 TearDownAt（NodeUnpublish）、CSINode 维护、CSI migration 翻译。
 > **不覆盖**：driver 自身（Identity/Node/Controller gRPC 服务端）、external-attacher/provisioner/snapshotter、具体 CNI/云 provider。
-> **基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。
+> **基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 
 ## 0. 结论速览
 CSI 在 kubelet 侧是一组"插件 + 卷插件 + attacher/mounter"：

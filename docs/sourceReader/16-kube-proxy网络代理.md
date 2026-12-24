@@ -3,7 +3,7 @@
 # kube-proxy 网络代理
 > **层级**：第四层——函数级源码解析。
 > **范围**：Service/EndpointSlice 事件接入、iptables 规则生成（KUBE-SERVICES/SVC/SEP 三级链）、ipvs 模式定位、nftables 模式定位。
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15），Go 1.27.5。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **锚点记法**：`符号+偏移`，函数定义行 = `+0`；括号内为当前绝对行号，仅作核对辅助，不作引用依据。
 
 ## 0. 生产视角（对外行为与可见结果）
@@ -77,6 +77,8 @@ flowchart TD
 - EndpointSlice 回调：`OnEndpointSliceAdd/Update/Delete+0`（:481/:489/:497），写入 endpointsChanges
 **设计效果：** 事件只做增量记账；规则生成是定时/触发的全量重建，避免增量改规则的中间不一致。
 
+**首同步的失败重试（1.39 窗口提交 `eb8834bb7a6` "Retry failed initial kube-proxy syncs"）**：`OnServiceSynced`/`OnEndpointSlicesSynced`/`OnConfigUpdated`（`:465/:501/:610`）里那句「Sync unconditionally - this is called once per lifetime」之前是**直接调 `proxier.syncProxyRules()`**——这绕过了 `syncRunner`，所以**首次同步失败永远不会被重试**（`syncProxyRules` 返回 `retryError`，但没人接）。这些调用点全部改成了 `proxier.Sync()`（`+0`，`:413`），即**入队到 `syncRunner`**。效果：首同步失败（如 iptables-restore 报错、nftables 提交失败）会按 `BoundedFrequencyRunner` 的 `retryInterval` 重试，而不是让 kube-proxy 卡在「未初始化」状态。**注意**：`Sync()` 是 `syncRunner.Run()`（非阻塞入队），不再同步等待结果——首同步的成败从「调用方拿返回值」变成「`syncProxyRules` 内部记指标 + runner 重试」，语义是 fail-and-retry 而非 fail-fast。nftables 的 `OnServiceSynced`（`:810`）与 `OnEndpointSlicesSynced`（`:846`）同样从 `syncProxyRules()` 改为 `Sync()`；ipvs 的 `OnServiceSynced`（`:594`）在基线时就是 `syncProxyRules()` 直调，此提交**未改 ipvs**（iptables/nftables 才有 `syncRunner` 重试路径）。
+
 ### 函数：Sync / SyncLoop
 **源码：** `iptables/proxier.go Sync+0`（:413）/ `SyncLoop+0`（:422）
 **机制：** Sync 触发 `BoundedFrequencyRunner.Run`（最小间隔/突发参数）；SyncLoop 让 runner 常驻循环。runner 实现见 `pkg/proxy/runner/bounded_frequency_runner.go`，把高频事件合并为有限频率的规则同步。
@@ -84,7 +86,7 @@ flowchart TD
 ## 4. 规则生成函数级（iptables 模式）
 
 ### 函数：syncProxyRules
-**源码：** `pkg/proxy/iptables/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :625）
+**源码：** `pkg/proxy/iptables/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :621）
 **职责：** 从当前全部 ServicePort 与 endpoint 全量生成 iptables 规则，一次性 restore。
 **执行流程（偏移以 `syncProxyRules+0` 计）：**
 ```text
@@ -113,10 +115,10 @@ KUBE-SVC-XXXX（一个 ServicePort：按概率在多 endpoint 间负载均衡）
   ↓
 KUBE-SEP-XXXX（一个 endpoint：MARK-MASQ 判断 + DNAT 到 Pod IP:Port）
 ```
-链常量：`KUBE-SERVICES`（nat/filter）、`pkg/proxy/iptables/proxier.go#servicePortPolicyClusterChainNamePrefix+0`（定义行 :540）、`#servicePortEndpointChainNamePrefix+0`（定义行 :544）。
+链常量：`KUBE-SERVICES`（nat/filter）、`pkg/proxy/iptables/proxier.go#servicePortPolicyClusterChainNamePrefix+0`（定义行 :536）、`#servicePortEndpointChainNamePrefix+0`（定义行 :540）。
 
 ### 函数：writeServiceToEndpointRules
-**源码：** `pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+0`（定义行 :1434）
+**源码：** `pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+0`（定义行 :1430）
 **概率算法：** n 个 endpoint 时每条规则概率 `1/(剩余数)`（`--mode random --probability proxier.probability(numEndpoints-i)`，:1434+35~+40）；最后一条不带 probability 作兜底（i == numEndpoints-1）。
 
 ### 关键差异：RestoreAll 已更名
@@ -141,7 +143,7 @@ KUBE-SEP-XXXX（一个 endpoint：MARK-MASQ 判断 + DNAT 到 Pod IP:Port）
     -m statistic --mode random --probability 0.5000000000 -j KUBE-SEP-AAAA
 -A KUBE-SVC-XXXX -m comment --comment "default/nginx -> 10.1.0.11:8080" -j KUBE-SEP-BBBB
 ```
-- `pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+0`（定义行 :1434）逐 endpoint 写一条规则。
+- `pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+0`（定义行 :1430）逐 endpoint 写一条规则。
 - **概率算法**：前 `n-1` 条带 `-m statistic --mode random --probability <1/剩余数>`（:1470 ～ :1474，`proxier.probability(numEndpoints-i)` :405）；**最后一条不带 probability 作兜底**（:1475 ～ :1476 注释：guaranteed match）。
 - `pkg/proxy/iptables/proxier.go#(*Proxier).probability+0`（定义行 :405）从预计算表取，避免运行时浮点。
 - 若 `SessionAffinity=ClientIP`，先写一组 `-m recent --rcheck --seconds <sticky>` 亲和规则（:1444 ～ :1451）。
@@ -179,7 +181,7 @@ KUBE-SEP-XXXX（一个 endpoint：MARK-MASQ 判断 + DNAT 到 Pod IP:Port）
 |---|---|---|
 | `NewProxier` | `pkg/proxy/ipvs/proxier.go#NewProxier+0`（定义行 :242） | 建 ipvs Proxier（同样用 syncRunner） |
 | `Sync` / `SyncLoop` | `ipvs/proxier.go Sync+0`（:549）/ `SyncLoop+0`（:558） | 与 iptables 同构 |
-| `syncProxyRules` | `pkg/proxy/ipvs/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :658） | 逐 ServicePort 维护 VirtualServer/RealServer 集合 |
+| `syncProxyRules` | `pkg/proxy/ipvs/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :654） | 逐 ServicePort 维护 VirtualServer/RealServer 集合 |
 | 事件回调 | `ipvs/proxier.go OnServiceAdd+0`（:581）/ `OnEndpointSliceAdd+0`（:610） | OnServiceAdd、OnEndpointSliceAdd |
 
 ### 关键修正：VS/RS 增删改不再为 Proxier 方法
@@ -187,8 +189,8 @@ KUBE-SEP-XXXX（一个 endpoint：MARK-MASQ 判断 + DNAT 到 Pod IP:Port）
 
 | 方法 | 符号+偏移 | 职责 |
 |---|---|---|
-| `syncService` | `pkg/proxy/ipvs/proxier.go#(*Proxier).syncService+0`（定义行 :1534） | 内部经 `proxier.ipvs.AddVirtualServer/UpdateVirtualServer` 维护 VirtualServer |
-| `syncEndpoint` | `pkg/proxy/ipvs/proxier.go#(*Proxier).syncEndpoint+0`（定义行 :1574） | 内部经 `proxier.ipvs.AddRealServer/UpdateRealServer/GetRealServers` 维护 RealServer |
+| `syncService` | `pkg/proxy/ipvs/proxier.go#(*Proxier).syncService+0`（定义行 :1530） | 内部经 `proxier.ipvs.AddVirtualServer/UpdateVirtualServer` 维护 VirtualServer |
+| `syncEndpoint` | `pkg/proxy/ipvs/proxier.go#(*Proxier).syncEndpoint+0`（定义行 :1570） | 内部经 `proxier.ipvs.AddRealServer/UpdateRealServer/GetRealServers` 维护 RealServer |
 
 调用点（`syncProxyRules` 内）：`syncService` 于 :845/:903/:1012/:1136，`syncEndpoint` 于 :854/:908/:1017/:1138。
 
@@ -203,7 +205,7 @@ ipvs 模式把负载均衡下发给内核 IPVS（哈希表查找），kube-proxy
 | `type Proxier` | `pkg/proxy/nftables/proxier.go#Proxier+0`（定义行 :145） | nftables 模式结构体 |
 | `NewProxier` | `pkg/proxy/nftables/proxier.go#NewProxier+0`（定义行 :221） | 建 nftables Proxier |
 | `Sync` / `SyncLoop` | `nftables/proxier.go Sync+0`（:783）/ `SyncLoop+0`（:792） | 与 iptables 同构 |
-| `syncProxyRules` | `pkg/proxy/nftables/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :1131） | 全量生成 nftables 规则集 |
+| `syncProxyRules` | `pkg/proxy/nftables/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :1127） | 全量生成 nftables 规则集 |
 
 装配：`pkg/proxy/nftables/proxier.go` `NewProxier+0`（:221），调用点在 `cmd/kube-proxy/app/server_linux.go` `createProxier+117`（:248），为独立分支，与 iptables/ipvs 并列，按 `--proxy-mode` 选择。
 
@@ -236,7 +238,7 @@ ipvs 模式不生成链式规则，而是维护内核 IPVS 表的 VirtualServer�
 
 ### 6.2 nftables 部分同步 vs 全量同步
 
-**源码：** `pkg/proxy/nftables/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :1131）
+**源码：** `pkg/proxy/nftables/proxier.go#(*Proxier).syncProxyRules+0`（定义行 :1127）
 
 nftables 模式相比 iptables/ipvs 多一个**部分同步**能力：
 

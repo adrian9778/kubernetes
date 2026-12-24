@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kube-proxy 的**规则生成**讲透：Service/EndpointSlice 事件接入、iptables 三级链（KUBE-SERVICES/SVC/SEP）生成、ipvs/nftables 模式定位、原子下发。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24）。所有「符号+偏移」均在该基准上复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：完整文件路径 + 符号 + 偏移，形如 `` `pkg/proxy/iptables/proxier.go` · `proxier.syncProxyRules` `+0` ``。`+0` = 定义行（`func`/`type` 关键字行），`+N` = 符号体内第 N 行；偏移均落在符号体内。行号由 sr_tools.py 的 offset 子命令实时获取，本文不写绝对行号。
 >
@@ -340,7 +340,7 @@ ClientIP 会话亲和靠 iptables `recent` 模块的「先查后记」两段实�
 -A <svcChain> -m recent --name <endpointChain> --rcheck --seconds <StickyMaxAgeSeconds> --reap -j <endpointChain>
 ```
 - 对**每个 endpoint** 写一条：源 IP 在该 endpoint 的 recent 列表里、且在 `StickyMaxAgeSeconds` 内 → 直接跳到该 endpoint 链（粘住上次选中的后端）。
-- `--reap` 顺带清掉过期表项。这条要排在概率负载均衡规则**之前**（`pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+1`（定义行 :1434）注释「First write session affinity rules」），否则概率规则先命中就把粘性绕过了。
+- `--reap` 顺带清掉过期表项。这条要排在概率负载均衡规则**之前**（`pkg/proxy/iptables/proxier.go#(*Proxier).writeServiceToEndpointRules+1`（定义行 :1430）注释「First write session affinity rules」），否则概率规则先命中就把粘性绕过了。
 
 **② 粘性记录（写在 endpoint 链，`writeEndpointRules` 内）**：
 ```text

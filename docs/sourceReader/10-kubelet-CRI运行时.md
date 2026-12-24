@@ -3,7 +3,7 @@
 # kubelet CRI 运行时
 > **层级**：第四层——函数级源码解析。
 > **范围**：kubeGenericRuntimeManager.SyncPod 的 sandbox/container 执行、镜像拉取、CRI gRPC 客户端落点。
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区源码干净），Go 1.27.5。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 
 ## 1. 生产视角：CRI 执行对外行为与可见结果
 
@@ -198,7 +198,9 @@ kubeGenericRuntimeManager.SyncPod
 2. `statsProvider.ImageFsStats` 取镜像文件系统容量/可用空间；容量为 0 报 `InvalidDiskCapacity`。
 3. **阈值判定**：`usagePercent = 100 - available*100/capacity`；`usagePercent >= HighThresholdPercent` 时触发回收。
 4. **`amountToFree = capacity*(100-LowThresholdPercent)/100 - available`**：目标是把占用降到 LowThreshold，而非清到极限。
-5. **`freeSpace`**（`im.freeSpace+0`）按驱逐序列逐个 `freeImage`（`im.freeImage+0`）删除直到腾出 `amountToFree`；`runPostGCHooks`（`im.runPostGCHooks+0`）通知剩余镜像。
+5. **`freeSpace`**（`im.freeSpace+0`）按驱逐序列逐个 `freeImage`（`im.freeImage+0`）删除直到腾出 `amountToFree`；随后 `runPostGCHooks`（`im.runPostGCHooks+0`）通知剩余镜像。
+
+**PostGCHooks 的「剩余镜像」契约（1.39 窗口提交 `45b883bc1b2` + `37b61d7bb23`，2026-12，不在 v1.38.0-rc.1）**：`freeSpace` 原来**返回**「清理后仍存在的镜像列表」交给 hook；现在 `GarbageCollect` 不再用该返回值，而是调 **`im.remainingImages()`（`image_gc_manager.go:424`）** 从 `imageRecords` 现场汇总——**必须包含在用与 pinned 镜像**（注释：post-GC hooks 把「不在列表里」视为「已消失」）。`remainingImages` 遍历 `imageRecords`，按 `getImageIDFromTuple` 去重（同一镜像可被多个 runtime handler 各记一条），`sets.New[string]` 收集后 `sets.List` 返回。`runPostGCHooks`（`:436`）对每个 hook 传 `(ctx, remainingImages, gcStartTime)`。语义变化：**hook 收到的列表是「全量已知镜像」而非「驱逐候选里活下来的那些」**，删除判定更准确（在用/固定镜像若被误删，hook 能察觉）。
 6. `freed < amountToFree` → 发 `FreeDiskSpaceFailed` 事件并报错——**镜像 GC 无法解决非镜像占用**（日志/卷/其它文件，注释 `im.GarbageCollect+56` ～ `+61`）。
 
 **驱逐排序比较器：`byLastUsedAndDetected.Less`（`ev.Less+0`）**：先比 lastUsed（越早越先驱逐），再比 detected 兜底。

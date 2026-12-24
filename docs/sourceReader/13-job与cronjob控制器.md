@@ -2,7 +2,7 @@
 
 # Job 与 CronJob 控制器
 
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区 `.go` 干净），Go 1.27.5。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **层级**：第四层——函数级源码解析。
 > **范围**：Job 的 Pod 调谐与 tracking finalizer、完成/失败计数、退避；CronJob 的周期调度与并发策略。
 > **记法**：函数定义行记 `符号+0`，`符号+N` 表示自该函数定义行起第 N 行（仅 Job/CronJob 控制器函数）。类型与常量无偏移语义，记 `符号 @ 文件:行号`。
@@ -76,7 +76,7 @@ syncJob (+0 @ :929)
 - `exceedsBackoffLimit = jobCtx.failed > *job.Spec.BackoffLimit`（`syncJob+158`，**局部变量，非独立函数**；旧文档误标为独立函数，本次已更正）。
 - `pastBackoffLimitOnFailure+0 @ :1685`：按 Pod 的失败次数与退避时间判定（restart OnFailure 场景）。
 - `pastActiveDeadline+0 @ :1712`：Job 活跃时长超 `activeDeadlineSeconds`。
-- `newFailureCondition`（`pkg/controller/job/job_controller.go#(*Controller).newFailureCondition+0`（定义行 :1227））产出 `FailureTarget` 中间态条件；`trackJobStatusAndRemoveFinalizers`（`pkg/controller/job/job_controller.go#(*Controller).trackJobStatusAndRemoveFinalizers+0`（定义行 :1328））内再转 `Failed`。
+- `newFailureCondition`（`pkg/controller/job/job_controller.go#(*Controller).newFailureCondition+0`（定义行 :1232））产出 `FailureTarget` 中间态条件；`trackJobStatusAndRemoveFinalizers`（`pkg/controller/job/job_controller.go#(*Controller).trackJobStatusAndRemoveFinalizers+0`（定义行 :1333））内再转 `Failed`。
 
 #### 函数：getPodsForJob
 **锚点：** `getPodsForJob+0 @ :880`
@@ -99,7 +99,7 @@ syncJob (+0 @ :929)
 #### 函数：trackJobStatusAndRemoveFinalizers
 **锚点：** `trackJobStatusAndRemoveFinalizers+0 @ :1328`
 **职责：** 写 Job status（Active/Ready/Succeeded/Failed、conditions）；Job 完成时摘除 Pod 上的 tracking finalizer。
-**摘 finalizer 链路：** `canRemoveFinalizer`（`pkg/controller/job/job_controller.go#canRemoveFinalizer+0`（定义行 :1478，包级函数，非 `Controller` 方法））→ `flushUncountedAndRemoveFinalizers`（`pkg/controller/job/job_controller.go#(*Controller).flushUncountedAndRemoveFinalizers+0`（定义行 :1507））→ `removeTrackingFinalizerFromPods`（`pkg/controller/job/job_controller.go#(*Controller).removeTrackingFinalizerFromPods+0`（定义行 :1584），patch 用 `$deleteFromPrimitiveList/finalizers`）；收尾 `enactJobFinished`（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+0`（定义行 :1628））/`recordJobFinished`（`pkg/controller/job/job_controller.go#(*Controller).recordJobFinished+0`（定义行 :1652））。
+**摘 finalizer 链路：** `canRemoveFinalizer`（`pkg/controller/job/job_controller.go#canRemoveFinalizer+0`（定义行 :1483，包级函数，非 `Controller` 方法））→ `flushUncountedAndRemoveFinalizers`（`pkg/controller/job/job_controller.go#(*Controller).flushUncountedAndRemoveFinalizers+0`（定义行 :1512））→ `removeTrackingFinalizerFromPods`（`pkg/controller/job/job_controller.go#(*Controller).removeTrackingFinalizerFromPods+0`（定义行 :1589），patch 用 `$deleteFromPrimitiveList/finalizers`）；收尾 `enactJobFinished`（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+0`（定义行 :1633））/`recordJobFinished`（`pkg/controller/job/job_controller.go#(*Controller).recordJobFinished+0`（定义行 :1657））。
 
 #### 其余函数锚点
 | 函数 | 锚点 | 职责 |
@@ -144,7 +144,7 @@ remaining = backoffDuration - clock.Since(lastFailureTime)
 | `pastBackoffLimitOnFailure` | `pastBackoffLimitOnFailure+0 @ :1685` | `RestartPolicy=OnFailure` 场景：累加 Running/Pending Pod 的 InitContainer+Container `RestartCount`，`BackoffLimit==0` 时 `>0` 即超限，否则 `>=BackoffLimit` 超限 |
 
 **关键边界（源码可证）：**
-- `pastBackoffLimitOnFailure` **只对 `RestartPolicy=OnFailure` 生效**（`pkg/controller/job/job_controller.go#pastBackoffLimitOnFailure+1`（定义行 :1685）～ `+2`），非 OnFailure 直接 false）；`Never` 场景靠 `failed` 计数（`exceedsBackoffLimit`）判定。
+- `pastBackoffLimitOnFailure` **只对 `RestartPolicy=OnFailure` 生效**（`pkg/controller/job/job_controller.go#pastBackoffLimitOnFailure+1`（定义行 :1690）～ `+2`），非 OnFailure 直接 false）；`Never` 场景靠 `failed` 计数（`exceedsBackoffLimit`）判定。
 - `pastActiveDeadline`（紧随其后）：`ActiveDeadlineSeconds` 已设且未挂起时，`now - StartTime >= allowedDuration` 即超时终止；**挂起（suspended）的 Job 恒为 false**。
 - 退避未结束时不创建替换 Pod，而是 `enqueueSyncJobWithDelay` 延迟重排——避免 crashloop Pod 高频重建。
 
@@ -160,17 +160,17 @@ Job 怎么从「Pod 跑完」走到「Job 标记 Complete/Failed」？这不是�
 **finishedCondition 的诞生（syncJob，jm.syncJob+156 ～ :1143）：**
 1. `jobCtx.finishedCondition = hasSuccessCriteriaMetCondition(&job)`（调用点 `pkg/controller/job/job_controller.go#(*Controller).syncJob+160`（定义行 :929）；`hasSuccessCriteriaMetCondition` 定义在 `pkg/controller/job/success_policy.go#hasSuccessCriteriaMetCondition+0`（定义行 :50））。先看是否已有 SuccessCriteriaMet condition（Indexed Job 的 successPolicy 满足）。
 2. 若无：把 FailureTarget condition 转成 Failed（`pkg/controller/job/job_controller.go#(*Controller).syncJob+168`（定义行 :929）），或按 podFailurePolicy 新建 `JobFailureTarget`（`pkg/controller/job/job_controller.go#(*Controller).syncJob+172`（定义行 :929））。
-3. **BackoffLimit / Deadline 兜底**（`pkg/controller/job/job_controller.go#(*Controller).newFailureCondition+0`（定义行 :1227）的两个调用点：`BackoffLimitExceeded` 在 `pkg/controller/job/job_controller.go#(*Controller).syncJob+180`（定义行 :929）、`DeadlineExceeded` 在 `pkg/controller/job/job_controller.go#(*Controller).syncJob+182`（定义行 :929））。
+3. **BackoffLimit / Deadline 兜底**（`pkg/controller/job/job_controller.go#(*Controller).newFailureCondition+0`（定义行 :1232）的两个调用点：`BackoffLimitExceeded` 在 `pkg/controller/job/job_controller.go#(*Controller).syncJob+180`（定义行 :929）、`DeadlineExceeded` 在 `pkg/controller/job/job_controller.go#(*Controller).syncJob+182`（定义行 :929））。
 4. **Indexed Job 的 failed indexes**（`pkg/controller/job/job_controller.go#(*Controller).syncJob+196`（定义行 :929）～ `+200`）：`MaxFailedIndexesExceeded`、`FailedIndexes`。
 5. **SuccessCriteriaMet**（`pkg/controller/job/job_controller.go#(*Controller).syncJob+206`（定义行 :929）～ `+208`）：成功策略满足 → `JobSuccessCriteriaMet` condition。
 
 **落定门控（`enactJobFinished`，jm.enactJobFinished+0）：** 即使 finishedCondition 已定，也不立即落定——有两个门控：
-1. **未计数 Pod 门控**：`UncountedTerminatedPods` 里还有 succeeded/failed Pod 未被计数（`count > 0`）→ 延迟落定（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+7`（定义行 :1628）～ `+13`））。这保证每个终止 Pod 都被精确计数一次（配合 tracking finalizer）。
-2. **terminating 门控**：`*jobCtx.terminating > 0`（还有正在删除的 Pod）→ 延迟落定（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+11`（定义行 :1628）～ `+14`））。
+1. **未计数 Pod 门控**：`UncountedTerminatedPods` 里还有 succeeded/failed Pod 未被计数（`count > 0`）→ 延迟落定（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+7`（定义行 :1633）～ `+13`））。这保证每个终止 Pod 都被精确计数一次（配合 tracking finalizer）。
+2. **terminating 门控**：`*jobCtx.terminating > 0`（还有正在删除的 Pod）→ 延迟落定（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+11`（定义行 :1633）～ `+14`））。
 
 **两个门控都通过后：**
-- `ensureJobConditionStatus`（`pkg/controller/job/job_controller.go#ensureJobConditionStatus+0`（定义行 :2146），包级函数）把 finishedCondition 写入 `job.Status.Conditions`；调用点在 `pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+16`（定义行 :1628）。
-- `finishedCond.Type == JobComplete` 时设 `job.Status.CompletionTime`（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+17`（定义行 :1628）～ `+19`））。
+- `ensureJobConditionStatus`（`pkg/controller/job/job_controller.go#ensureJobConditionStatus+0`（定义行 :2156），包级函数）把 finishedCondition 写入 `job.Status.Conditions`；调用点在 `pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+16`（定义行 :1633）。
+- `finishedCond.Type == JobComplete` 时设 `job.Status.CompletionTime`（`pkg/controller/job/job_controller.go#(*Controller).enactJobFinished+17`（定义行 :1633）～ `+19`））。
 
 **condition 的两段转换（syncJob :1085 注释）：**
 ```text

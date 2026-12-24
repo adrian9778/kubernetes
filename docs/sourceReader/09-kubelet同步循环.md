@@ -3,7 +3,7 @@
 # kubelet 同步循环
 > **层级**：第四层——函数级源码解析。
 > **范围**：Kubelet 启动序列、PodConfig 多源合并、syncLoop 主循环与事件分派、podWorkers 串行化、PLEG、statusManager 上报。
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5）。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **锚点记法**：`符号+偏移`，函数声明行（含 `func` 的行）= +0，逐行递增；跨文件引用写作 `文件#符号+偏移`。
 
 ## 0. 生产视角（kubelet 对外行为与可见结果）
@@ -54,6 +54,8 @@ kubelet 是运行在**每个节点**上的节点级 agent。从外部看，它�
 2. 建 podManager、containerRuntime（CRI）、PLEG（按 `features.EventedPLEG` 门控可选创建 EventedPLEG 并注入 relister）、podWorkers（`newPodWorkers(klet,...)`，podSyncer 即 Kubelet 本体）、statusManager、volumeManager、allocationManager
 **后置条件：** 返回可 Run 的 Kubelet；此时各源尚未开始推送。
 
+**kubelet 服务器恢复 HTTP/2 ALPN（1.39 窗口提交 `7d0e8b4b268` "kubelet: Restore HTTP/2 ALPN with client CA reloading"，2026-11-12，不在 v1.38.0-rc.1）**：`pkg/kubelet/kubelet.go:1050` 现在在 `GetConfigForClient` 挂到 `TLSConfig` **之前**先写 `kubeDeps.TLSConfig.NextProtos = []string{"h2", "http/1.1"}`——注释明确：**要在 clone 前把 ALPN 协议带进动态配置**（`NewDynamicServingCertificateController` 用 `TLSConfig.Clone()` 派生，若不先写，clone 后的动态配置丢失 `net/http` 正常会加的协议）。`GetConfigForClient` 从「直接绑定 `klet.clientCAManager.GetConfigForClient`」改为**闭包**：取到 `tlsConfig` 后再查 `hello.Context().Value(http.ServerContextKey).(*http.Server)`，若 `TLSNextProto["h2"] == nil`（net/http 在控制器基配置设置后可能已禁用 HTTP/2），把 `tlsConfig.NextProtos` 收紧为 `["http/1.1"]`——**动态 reload 配置与服务器最终协商一致**。背景：client CA 热重载（`DynamicServingCertificateController`）此前会让 kubelet 的 HTTPS 监听退化为 HTTP/1.1 甚至协商失败。
+
 ### 函数：(*PodConfig).Channel / Updates
 **源码：** `pkg/kubelet/config/config.go#(*PodConfig).Channel+0`（定义行 :75）/ `#(*PodConfig).Updates+0`（定义行 :102）
 **职责：** Channel 按 source 名建输入通道并注册到 podStorage；Updates 返回合并后的 PodUpdate 输出通道。
@@ -96,7 +98,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 4. **来源注解**：每个 Pod 打 `ConfigSourceAnnotationKey`，使 syncLoop 能区分静态 Pod（不归 apiserver 管）与动态 Pod。
 
 ### 函数：(*Kubelet).Run
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).Run+0`（定义行 :2032）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).Run+0`（定义行 :2045）
 **职责：** 启动全部内部组件，最后进入 syncLoop。
 **执行流程：**
 1. 准备日志查询 server（`Run+2` ～ `Run+35`）
@@ -110,7 +112,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **状态变化：** 从构造态进入运行态；syncLoop 是最后且永不返回（直至节点关闭）的主循环。
 
 ### 函数：(*Kubelet).syncLoop
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoop+0`（定义行 :2913）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoop+0`（定义行 :2926）
 **职责：** 主循环外壳：定时器、runtime 健康检查、退避。
 **执行流程：**
 1. 三个时间/事件源：syncTicker（1s，`syncLoop+6`）、housekeepingTicker（housekeepingPeriod，`syncLoop+8`）、`pleg.Watch()` 事件通道（`syncLoop+10`）
@@ -120,7 +122,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **设计意图：** runtime 不健康时跳过 Pod 同步并退避，避免对故障运行时高频重试。
 
 ### 函数：(*Kubelet).syncLoopIteration
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoopIteration+0`（定义行 :2988）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).syncLoopIteration+0`（定义行 :3001）
 **职责：** 多路 select，一次处理一个事件。
 **事件源与动作：**
 | 来源 | 动作 |
@@ -134,7 +136,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **关键约束（注释 `syncLoopIteration-16` ～ `syncLoopIteration-13`，即 `kl.syncLoop+59~+62`）：** select 分支随机序，事件处理无固定优先级。
 
 ### 函数：(*Kubelet).HandlePodAdditions
-**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).HandlePodAdditions+0`（定义行 :3180）
+**源码：** `pkg/kubelet/kubelet.go#(*Kubelet).HandlePodAdditions+0`（定义行 :3193）
 **职责：** 新 Pod 登记、本地准入、下发 PodWorker。
 **执行流程：**
 1. 按创建时间排序（`HandlePodAdditions+3`，sortPodsForAdmission）
@@ -145,7 +147,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 6. `podWorkers.UpdatePod(UpdatePodOptions{UpdateType: SyncPodCreate})`（`HandlePodAdditions+59`）；`BackfillPodResizeConditions`（`HandlePodAdditions+66`）
 
 ### 函数：(*podWorkers).UpdatePod
-**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).UpdatePod+0`（定义行 :787）
+**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).UpdatePod+0`（定义行 :785）
 **职责：** 接收一次 Pod 更新，维护 podSyncStatus 并唤醒/创建该 Pod 的 worker。
 **执行流程：**
 1. 解析 uid/ns/name；RunningPod 孤儿场景特殊处理（`UpdatePod+5` ～ `UpdatePod+24`）
@@ -156,7 +158,7 @@ kubelet 的期望 Pod 来自三个互相独立的源：**apiserver**（`spec.nod
 **分发职责：** 本函数是 kubelet 唯一的「按 Pod 分派」点（仓库无 dispatchWork），每个 Pod 一条更新通道 + 一个 worker goroutine。
 
 ### 函数：(*podWorkers).podWorkerLoop
-**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).podWorkerLoop+0`（定义行 :1269）
+**源码：** `pkg/kubelet/pod_workers.go#(*podWorkers).podWorkerLoop+0`（定义行 :1267）
 **职责：** 单个 Pod 的串行执行循环。
 **执行流程：**
 ```text
@@ -175,6 +177,8 @@ podWorkerLoop (+0)
 ```
 **串行化语义：** 同一 Pod 的下一次更新必须等本次 Sync 返回；UPDATE 会覆盖 pending 更新（每 Pod 只保留最新期望）。
 **错误处理：** podCache 错误写 FailedSync 事件并返回，由重试机制再次唤醒。
+
+**驱逐时保留容器退出状态（1.39 窗口提交 `97698943953` "kubelet: preserve container exit status during pod eviction"，2026-11-18，不在 v1.38.0-rc.1）**：`ShouldPodContentBeRemoved`（`pod_workers.go:739`）的谓词从 `status.IsEvicted() || (status.IsDeleted() && status.IsTerminated())` 收紧为 **`status.IsTerminated() && (status.IsEvicted() || status.IsDeleted())`**——即**被驱逐/删除的 Pod 也必须等 `SyncTerminatingPod` 先从 runtime 取回最终容器状态**（`kubecontainer.PodStatus` 置 terminated）才能清内容。原实现：驱逐路径只判 `IsEvicted()`，可能在其 `SyncTerminatingPod` 尚未收集最终状态时就触发 aggressive cleanup，导致**容器退出状态丢失**（issue #144300 的 flake）。注释同步改写：「For a deleted or evicted pod, cleanup must wait until SyncTerminatingPod has collected the final container statuses from the runtime.」。`IsTerminated()` 判定用 `isPodStatusCacheTerminal`（`:768`）。
 **relistSuspender 协作：** 默认（SyncPod）分支进入前 `SuspendRelist(podUID)`（`pkg/kubelet/pod_workers.go` · `podWorkerLoop` `+76`），Sync 返回后 `ResumeRelist(podUID)`（`podWorkerLoop` `+90`）；若 relist 被挂起且有后续未观察变更，则 `RequestPodRelist(logger, podUID)`（`podWorkerLoop` `+96`）触发一次针对该 Pod 的低延迟 relist——同步自身引起的运行时变化只被观察一次，而非每个中间运行时事件一次。接口定义在 `podRelistSuspender`（`podRelistSuspender+0~+4`）。
 > 注：本节 `podWorkerLoop` 偏移经 MCP `codegraph_explore` 回核（定义行 1269，函数体 1269–1421，`+76`/`+90`/`+96` 均落在体内）。`sr_tools verify` 报的越界是假阳性——其 `body_end` 花括号扫描把签名里的空复合类型 `<-chan struct{}` 当成一对 `{}`，在签名行就提前归零；锚点以 codegraph 为准。
 
@@ -225,7 +229,7 @@ PLEG 的核心是「两次快照对比 → 生成事件 → 更新缓存 → 投
 **设计要点（源码可证）：**
 1. **对账模型而非事件流**：PLEG 不依赖 CRI 推送，靠周期全量 Relist 比对快照生成事件，因此**丢事件天然自愈**——下轮快照仍能检测出未处理的变更。
 2. **podRecord 的「不更新即重试」**：更新缓存失败或 Pod 被挂起时，故意保留 old 记录，使变更在下轮 relist 再次被发现（reconcilePodRecord +34 ～ +43）。
-3. **单 Pod 低延迟 relist**：除周期全量 Relist 外，`workerLoopIteration`（`pkg/kubelet/pleg/generic.go#(*GenericPLEG).workerLoopIteration+0`（定义行 :199））消费 `requestPodRelist` 通道做局部刷新，供 `RequestRelist`（`pkg/kubelet/pleg/generic.go#(*GenericPLEG).RequestRelist+0`（定义行 :606））触发；`RequestPodRelist` 是 **Kubelet 侧**的方法（`pkg/kubelet/kubelet.go#(*Kubelet).RequestPodRelist+0`（定义行 :3925）），PLEG 只提供通道，EventedPLEG 也复用此通道降低事件延迟。
+3. **单 Pod 低延迟 relist**：除周期全量 Relist 外，`workerLoopIteration`（`pkg/kubelet/pleg/generic.go#(*GenericPLEG).workerLoopIteration+0`（定义行 :199））消费 `requestPodRelist` 通道做局部刷新，供 `RequestRelist`（`pkg/kubelet/pleg/generic.go#(*GenericPLEG).RequestRelist+0`（定义行 :606））触发；`RequestPodRelist` 是 **Kubelet 侧**的方法（`pkg/kubelet/kubelet.go#(*Kubelet).RequestPodRelist+0`（定义行 :3938）），PLEG 只提供通道，EventedPLEG 也复用此通道降低事件延迟。
 4. **缓存时序**：`cache.UpdateTime` 必须在所有 Pod 更新后调用（Relist +36 ～ +38 注释），保证 `Healthy()` 判据反映完整一轮对账。
 
 ### 函数：(*manager).Start / syncPod

@@ -2,7 +2,7 @@
 
 # DRA 动态资源分配（Dynamic Resource Allocation）专题
 
-> **代码基准**：`k8s.io/kubernetes`，`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区除文档产物外干净），Go 1.27.5。
+> **代码基准**：`k8s.io/kubernetes`，`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **范围**：DRA 从「驱动发布设备库存」到「工作负载用上设备」的完整数据流——ResourceSlice/ResourceClaim/DeviceClass/ResourceClaimTemplate 四类 API 对象、调度器 dynamicresources 插件的各扩展点、resourceclaim controller 的 claim 生命周期、kubelet DRA manager 的设备准备与取消准备、devicetainteviction 的设备级驱逐。覆盖调度器 + controller + kubelet 三侧的当前实现。
 > **不覆盖**：具体设备驱动的实现（厂商侧，不在本仓库）；组调度与 PodGroup（见 [v1.37 PodGroup 与组合调度](v1.37-PodGroup与组合调度.md)）；传统 device plugin 的注册/Allocate 路径（见 [设备插件注册与 Allocate](设备插件注册与Allocate.md)，DRA 是与之并行的另一套机制）。
 > **主文件**：`pkg/scheduler/framework/plugins/dynamicresources/`（调度插件 + DRA manager）、`pkg/controller/resourceclaim/`（claim 生命周期 controller）、`pkg/kubelet/cm/dra/`（节点侧准备/取消准备）、`pkg/controller/devicetainteviction/`（设备 taint 驱逐）、`staging/src/k8s.io/api/resource/v1beta1/`（API 类型）。
@@ -187,6 +187,10 @@ Pod 落节点 → kubelet Manager.Start +0 → reconcileLoop +0
 #### 2.5.2 跨周期跟踪器（`preemption_tracker.go`）
 
 抢占状态要跨调度周期存在（受害者 claim 等待解除、抢占者保留等待落地），由 `DefaultDRAManager` 持有的跟踪器负责，多个 scheduler profile 共享一份。
+
+**per-profile 在途分配隔离（1.39 窗口提交 `3c9e5cb319b` "scheduler: isolate DRA in-flight allocations per NewFrameworkMap"，2026-12-08，不在 v1.38.0-rc.1）**：`NewFrameworkMap`（`pkg/scheduler/framework_init.go` `+0`）装配每个 profile 时，把共享的 `DefaultDRAManager` 经 **`WithIsolatedInFlightAllocations()`**（`dra_manager.go`）包装再传入 `WithSharedDRAManager`——返回**浅拷贝**：`inFlightAllocations` 换成独立 map，其余字段（`resourceClaimTracker.cache`/`allocatedDevices`/`logger`、各 informer 缓存与跟踪器）**共享**，且**不注册任何新 event handler**。语义：**重复调用 `NewFrameworkMap`（同一 `FrameworkComponents`）时，各 profile 的 Reserve/Unreserve 在途状态互不串扰**；而共享态（`AssumeClaimAfterAPICall`/`AssumedClaimRestore` 在 PreBind 期间、跨周期抢占跟踪）仍会影响所有克隆——注释明确：模拟这些共享态变更的调用方须自备 `SharedDRAManager`。默认仍可被 `WithSharedDRAManager` 覆盖（`framework_init.go` 的 baseOpts 里 `WithSharedDRAManager(c.draManager.WithIsolatedInFlightAllocations())` 是默认值，自定义 Option 可覆盖）。
+
+**DRA 事件处理器注册的首次同步契约（1.39 窗口提交 `08b2872e922` "scheduler: expose FrameworkComponents.WaitForHandlersSync and register DRA DeviceClass handler"，2026-12-08，不在 v1.38.0-rc.1）**：`NewFrameworkComponents`（`:105`）公开入口在 `DRAExtendedResource` 门控开启时，把 `extendedResourceCache`（`comps.draManager.DeviceClassResolver().(*extendedresourcecache.ExtendedResourceCache)`）注册到 DeviceClasses informer 并**把注册 handle 追加进 `registeredHandlers`**——standalone 调用方没有走 `scheduler.New`/`addAllEventHandlers`，所以这里补链。`FrameworkComponents.WaitForHandlersSync`（`:238`）复用 `eventhandlers.go` 抽出的 `waitForHandlersSync`（`:697`，原 `Scheduler.WaitForHandlersSync` 内部逻辑）等待这批注册同步。`scheduler.New` **不调用** `NewFrameworkComponents`，而是直接调非导出 `newFrameworkComponents` 并自行经 `addAllEventHandlers` 接线（`framework_init.go` 注释）。
 
 | 符号 | 定义 | 作用 |
 |---|---|---|

@@ -4,7 +4,7 @@
 
 > **层级**：跨篇机制纵深专题——把 kubelet 的**主循环（syncLoop）、per-Pod 串行 worker（podWorkers）、PLEG 容器状态探测**讲透：三源 PodConfig 合并、syncLoop 事件分派、per-Pod 串行化、PLEG Relist 生成容器事件。
 >
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，工作区干净），Go 1.27.5。所有「符号+偏移」均在该基准上复核。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），Go 1.27.5。所有「符号+偏移」均在该基准上复核。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 >
 > **锚点记法**：函数内偏移以函数声明行为 **+0**，如 `kl.syncLoop+0`。
 >
@@ -195,16 +195,16 @@ Relist(ctx)                                    g.Relist+0
 
 ### 5.4 housekeeping——孤儿容器/镜像 GC 的周期（补缺口）
 
-housekeeping 不是 syncLoop 的一部分，而是 `pkg/kubelet/kubelet.go#(*Kubelet).StartGarbageCollection+0`（定义行 :1864）起的**独立周期线程**：
+housekeeping 不是 syncLoop 的一部分，而是 `pkg/kubelet/kubelet.go#(*Kubelet).StartGarbageCollection+0`（定义行 :1877）起的**独立周期线程**：
 
 | 线程 | 周期 | 动作 |
 |---|---|---|
 | container GC | `ContainerGCPeriod` | `kl.containerGC.GarbageCollect` 清死去容器；失败发 `ContainerGCFailed` Warning 事件 |
 | security profile 收集 | `ImageGCPeriod` | `kl.collectSecurityProfiles`（seccomp profile 等，`securityProfileGCManager` 非空才起） |
 | image GC | `ImageGCPeriod` | 按磁盘水位清理未使用镜像（见 [kubelet-image-pull背压](kubelet-image-pull背压.md) §5） |
-| eviction manager | `evictionMonitoringPeriod` | `kl.evictionManager.Start` 观测节点资源压力（`pkg/kubelet/kubelet.go#(*Kubelet).initializeRuntimeDependentModules+26`，定义行 :1978） |
+| eviction manager | `evictionMonitoringPeriod` | `kl.evictionManager.Start` 观测节点资源压力（`pkg/kubelet/kubelet.go#(*Kubelet).initializeRuntimeDependentModules+26`，定义行 :1991） |
 
-**两个边界行为（`pkg/kubelet/kubelet.go#(*Kubelet).StartGarbageCollection+25`，定义行 :1864）：**
+**两个边界行为（`pkg/kubelet/kubelet.go#(*Kubelet).StartGarbageCollection+25`，定义行 :1877）：**
 - `ImageGCHighThresholdPercent == 100` 且 `ImageMaximumGCAge == 0` → **stub 掉 image GC manager**（注释：显式禁用 image GC）。
 - container GC 失败只在第一次和「失败后首次成功」时打日志（`loggedContainerGCFailure` 标志），避免每 2s 刷屏——成功后降级到 `V(4)`，失败恢复才升到 `V(1)`。
 
@@ -239,6 +239,7 @@ housekeeping 不是 syncLoop 的一部分，而是 `pkg/kubelet/kubelet.go#(*Kub
 - `syncLoopIteration` 新增 `volumeSyncCh` 分支（卷状态就绪触发 `HandlePodSyncs`），已补入 §3.2；并订正 DELETE 实际走 `HandlePodUpdates`（非 Removes）。
 - `podWorkerLoop` 分派按 `WorkType` 走 Sync/Terminating/Terminated 三态，`UpdatePod` 现取分配态 `GetAllocatedPod` 并透传 `AllocatedGeneration`；`SyncPod`/`SyncTerminatedPod` 相应变化见 §4.3。已补入 §4。
 - `status_manager.go` 漂移集中在 Pod resize condition 的 `ObservedGeneration` 语义与 `DynamicNodeLocalEphemeralVolumes`，属 §7.3 既有「statusManager 未深挖」缺口，本篇不展开。
+- **`PodObservedGenerationTracking` 门控已删除（提交 `6f1bd06fbf2` "Remove PodObservedGenerationTracking feature gate"，2026-12-11，不在 v1.38.0-rc.1）**：该门控在 1.39 已是 GA（`kube_features.go` 曾记「GA in 1.39; remove in 1.42」），现连同常量与 `podutil.CalculatePodConditionObservedGeneration`/`CalculatePodStatusObservedGeneration` 一起移除。**行为固化**：所有 Pod condition 的 `ObservedGeneration` 一律直接取 `pod.Generation`（`status/generate.go` 各 `Generate*Condition` 与 `status_manager.go:593`），不再做「与 oldPodStatus 比较、按是否变化决定保留旧值」的差值逻辑。注意这**不再受门控开关控制**——过去关掉门控时 `ObservedGeneration` 走 `podutil.CalculatePodConditionObservedGeneration` 的兼容路径，现在没有开关，行为恒定。
 - `kubelet_pleg.go`/`generic.go`/`evented.go` 的 PLEG 符号定义行与语义未变，无需改写。
 
 ### 7.2 生产实测

@@ -3,7 +3,7 @@
 # controller 副本控制
 > **层级**：第四层——函数级源码解析。
 > **范围**：以 ReplicaSet 控制器为样本，完整解析 informer 事件入队、worker 调谐、期望计数（expectations）、慢启动批量创建、并发删除与状态更新；末尾给出 Deployment→ReplicaSet 层级定位。
-> **代码基准**：`b58559745824becd5d88c9aeda9a45c8e4b9d674`（2026-12-15，Go 1.27.5），控制器源码与旧基准逐字节一致（`88939239381..b58559745824becd5d88c9aeda9a45c8e4b9d674` 区间内 `pkg/controller/replicaset`、`pkg/controller/replication`、`pkg/controller/controller_utils.go` 零改动）。
+> **代码基准**：`4df86306ddd3eec19d82d8a2fbf6e36d95a17f41`（2026-12-24），控制器源码与旧基准逐字节一致（`88939239381..4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 区间内 `pkg/controller/replicaset`、`pkg/controller/replication`、`pkg/controller/controller_utils.go` 零改动）。（2026-12-24 刷新：全库 2755 锚点在 HEAD `4df86306ddd3eec19d82d8a2fbf6e36d95a17f41` 复核，✗0/?0；旧基准 `b58559745824becd5d88c9aeda9a45c8e4b9d674` 2026-12-15）
 > **锚点记法**：`文件 符号+偏移`，函数定义行（含 `func` 的那一行）= +0，逐行递增；裸行号不再使用。
 
 ---
